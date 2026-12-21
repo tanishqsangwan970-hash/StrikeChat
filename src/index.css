@@ -1,0 +1,238 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-body);
+    background-color: #09090b;
+    color: #f8f8fa;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 106, 0, 0.55);
+}
+
+/* Kinetic animations for Strike GIF cards */
+@keyframes strike-pulse-beam {
+  0%, 100% { transform: scale(1) translateY(0px); opacity: 0.9; }
+  50% { transform: scale(1.06) translateY(-4px); opacity: 1; }
+}
+
+@keyframes strike-slide-bars {
+  0% { transform: translateX(-18%); }
+  50% { transform: translateX(18%); }
+  100% { transform: translateX(-18%); }
+}
+
+@keyframes strike-bounce-word {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-6px) rotate(2deg); }
+}
+
+@keyframes strike-ring-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes strike-ring-spin-rev {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes strike-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Discord-style Profile Avatar, Banner, Name & Bio Animations */
+@keyframes strike-glow-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+@keyframes strike-ember-float {
+  0% { transform: translateY(10px) scale(0.7); opacity: 0; }
+  35% { opacity: 1; }
+  100% { transform: translateY(-28px) scale(1.1); opacity: 0; }
+}
+
+@keyframes strike-twinkle {
+  0%, 100% { opacity: 0.25; transform: scale(0.75) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.25) rotate(45deg); }
+}
+
+@keyframes strike-banner-sweep {
+  0% { transform: translateX(-120%) skewX(-24deg); opacity: 0; }
+  25% { opacity: 0.55; }
+  65% { opacity: 0.3; }
+  100% { transform: translateX(220%) skewX(-24deg); opacity: 0; }
+}
+
+@keyframes strike-banner-ember {
+  0% { transform: translateY(100%) translateX(0); opacity: 0; }
+  25% { opacity: 0.9; }
+  100% { transform: translateY(-130%) translateX(18px); opacity: 0; }
+}
+
+@keyframes strike-grid-drift {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(24px); }
+}
+
+@keyframes strike-gradient-flow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+@keyframes strike-bio-shimmer {
+  0%, 100% { opacity: 0.35; transform: translateX(-15%); }
+  50% { opacity: 0.9; transform: translateX(15%); }
+}
+
+.anim-strike-beam {
+  animation: strike-pulse-beam 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.anim-strike-bars {
+  animation: strike-slide-bars 2.4s ease-in-out infinite;
+}
+
+.anim-strike-word {
+  animation: strike-bounce-word 1.4s ease-in-out infinite;
+}
+
+.anim-strike-spin {
+  animation: strike-ring-spin 6s linear infinite;
+}
+
+.anim-strike-spin-slow {
+  animation: strike-ring-spin 10s linear infinite;
+}
+
+.anim-strike-spin-fast {
+  animation: strike-ring-spin 3.2s linear infinite;
+}
+
+.anim-strike-spin-rev {
+  animation: strike-ring-spin-rev 7s linear infinite;
+}
+
+.anim-strike-glow {
+  animation: strike-glow-breathe 2.6s ease-in-out infinite;
+}
+
+.anim-strike-ember {
+  animation: strike-ember-float 2.2s ease-out infinite;
+}
+
+.anim-strike-twinkle {
+  animation: strike-twinkle 2s ease-in-out infinite;
+}
+
+.anim-banner-sweep {
+  animation: strike-banner-sweep 4.2s ease-in-out infinite;
+}
+
+.anim-banner-ember {
+  animation: strike-banner-ember 3.8s linear infinite;
+}
+
+.anim-grid-drift {
+  animation: strike-grid-drift 4s linear infinite;
+}
+
+.anim-bio-shimmer {
+  animation: strike-bio-shimmer 4s ease-in-out infinite;
+}
+
+.anim-name-molten {
+  background-image: linear-gradient(90deg, #ff6a00, #ffd099, #ffffff, #ff6a00);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: strike-gradient-flow 3.2s ease infinite;
+}
+
+.anim-name-ignite {
+  background-image: linear-gradient(90deg, #ff5500, #ffa252, #ff6a00);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: strike-gradient-flow 2.8s ease infinite;
+}
+
+.anim-name-platinum {
+  background-image: linear-gradient(90deg, #a1a1aa, #ffffff, #e4e4e7, #ffffff, #a1a1aa);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: strike-gradient-flow 3.6s ease infinite;
+}
+
+.anim-strike-enter {
+  animation: strike-fade-up 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-strike-beam,
+  .anim-strike-bars,
+  .anim-strike-word,
+  .anim-strike-spin,
+  .anim-strike-spin-slow,
+  .anim-strike-spin-fast,
+  .anim-strike-spin-rev,
+  .anim-strike-glow,
+  .anim-strike-ember,
+  .anim-strike-twinkle,
+  .anim-banner-sweep,
+  .anim-banner-ember,
+  .anim-grid-drift,
+  .anim-bio-shimmer,
+  .anim-name-molten,
+  .anim-name-ignite,
+  .anim-name-platinum,
+  .anim-strike-enter {
+    animation: none !important;
+  }
+}

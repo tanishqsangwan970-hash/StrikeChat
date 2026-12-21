@@ -1,0 +1,2051 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Crown,
+  Gamepad2,
+  Gift,
+  Hash,
+  LogOut,
+  Plus,
+  Rocket,
+  Settings,
+  ShoppingBag,
+  Trash2,
+  Trophy,
+  UserPlus,
+  Users,
+  Volume2,
+  Zap,
+} from 'lucide-react';
+import type {
+  ActiveNavView,
+  AppBootstrapPayload,
+  BotCatalogItem,
+  ContactInquiry,
+  DmThread,
+  FriendRequest,
+  GiveawayItem,
+  MessageItem,
+  PublicUser,
+  QuestActionType,
+  QuestItem,
+  ServerItem,
+  ShopCategory,
+  ShopItem,
+  ShopRarity,
+  SquadItem,
+} from './types';
+import {
+  ContactUsPage,
+  type InfoPageKind,
+  PricingPage,
+  PrivacyPolicyPage,
+  TermsPage,
+} from './components/InfoPages';
+import { apiRequest } from './lib/api';
+import { AuthView } from './components/AuthView';
+import { ChatView } from './components/ChatView';
+import { FriendsView } from './components/FriendsView';
+import {
+  BoostModal,
+  CreateServerModal,
+  InviteModal,
+} from './components/Modals';
+import { ServerSettingsModal } from './components/ServerSettingsModal';
+import { BotDashboardModal } from './components/BotDashboardModal';
+import { UserSettingsModal } from './components/UserSettingsModal';
+import { LeaderboardView } from './components/LeaderboardView';
+import { SquadFinderView } from './components/SquadFinderView';
+import { OwnerPanelView } from './components/OwnerPanelView';
+import { PlayerView } from './components/PlayerView';
+import { QuestsView } from './components/QuestsView';
+import { ShopView } from './components/ShopView';
+import { SparkIcon, StrikeAvatar, StrikeMark, StrikeName } from './components/StrikeLogo';
+import { GameActivityInline } from './components/GameActivityBadge';
+import { captureScreenFrame, ScreenshotModal } from './components/ScreenshotModal';
+import {
+  IncomingCallBanner,
+  type ActiveCallState,
+  type IncomingCallState,
+} from './components/DmCallStage';
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [users, setUsers] = useState<PublicUser[]>([]);
+  const [servers, setServers] = useState<ServerItem[]>([]);
+  const [dmThreads, setDmThreads] = useState<DmThread[]>([]);
+  const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
+  const [shopItems, setShopItems] = useState<ShopItem[]>([]);
+  const [quests, setQuests] = useState<QuestItem[]>([]);
+  const [giveaways, setGiveaways] = useState<GiveawayItem[]>([]);
+  const [voicePresence, setVoicePresence] = useState<Record<string, string[]>>({});
+  const [ownerPasscodeConfigured, setOwnerPasscodeConfigured] = useState(false);
+  const [ownerStats, setOwnerStats] = useState<{
+    users: number;
+    servers: number;
+    messages: number;
+    sparksInCirculation: number;
+    onlineUsers: number;
+    activeQuests: number;
+    activeGiveaways: number;
+    inquiries?: number;
+  } | null>(null);
+  const [ownerInquiries, setOwnerInquiries] = useState<ContactInquiry[]>([]);
+  const [publicPage, setPublicPage] = useState<InfoPageKind | null>(null);
+
+  const [nav, setNav] = useState<ActiveNavView>({ kind: 'friends' });
+  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+
+  // Modals & context menu
+  const [showUserSettings, setShowUserSettings] = useState(false);
+  const [showCreateServer, setShowCreateServer] = useState(false);
+  const [inviteServerId, setInviteServerId] = useState<string | null>(null);
+  const [boostServerId, setBoostServerId] = useState<string | null>(null);
+  const [settingsServerId, setSettingsServerId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    serverId: string;
+  } | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+
+  // DM Voice / Video Call + Screenshot state
+  const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [screenshot, setScreenshot] = useState<{ imageUrl: string; sourceLabel: string } | null>(
+    null
+  );
+  const [squads, setSquads] = useState<SquadItem[]>([]);
+  const [botCatalog, setBotCatalog] = useState<BotCatalogItem[]>([]);
+  const [directBotDash, setDirectBotDash] = useState<{ serverId: string; botId: string } | null>(null);
+
+  const navRef = useRef(nav);
+  navRef.current = nav;
+  const wsRef = useRef<WebSocket | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const activeCallRef = useRef<ActiveCallState | null>(null);
+  activeCallRef.current = activeCall;
+
+  const notify = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
+    setToast({ text, tone });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 2800);
+  }, []);
+
+  const applyBootstrap = useCallback((payload: AppBootstrapPayload) => {
+    setUser(payload.user);
+    setUsers(payload.users);
+    setServers(payload.servers);
+    setDmThreads(payload.dmThreads);
+    setFriendRequests(payload.friendRequests);
+    setShopItems(payload.shopItems);
+    setQuests(payload.quests);
+    setGiveaways(payload.giveaways);
+    apiRequest<{ bots: BotCatalogItem[] }>('/api/bots/catalog')
+      .then((res) => setBotCatalog(res.bots || []))
+      .catch(() => {});
+    setVoicePresence(payload.voicePresence || {});
+    setOwnerPasscodeConfigured(Boolean(payload.ownerPasscodeConfigured));
+
+    const official = payload.servers[0];
+    if (official && official.channels[0]) {
+      setNav({ kind: 'server', serverId: official.id, channelId: official.channels[0].id });
+    } else {
+      setNav({ kind: 'friends' });
+    }
+  }, []);
+
+  // Load existing session on mount
+  useEffect(() => {
+    let active = true;
+    apiRequest<AppBootstrapPayload>('/api/bootstrap')
+      .then((payload) => {
+        if (active) applyBootstrap(payload);
+      })
+      .catch(() => {
+        // Not signed in yet
+      })
+      .finally(() => {
+        if (active) setBooting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [applyBootstrap]);
+
+  // Real-time WebSocket sync
+  useEffect(() => {
+    if (!user) return;
+    let ws: WebSocket | null = null;
+    let closedByCleanup = false;
+    let retryTimer: number | null = null;
+
+    const connect = () => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data) as { type: string; data: unknown };
+          const { type, data } = parsed;
+
+          if (type === 'presence:update') {
+            const d = data as { userId: string; isOnline: boolean };
+            setUsers((prev) =>
+              prev.map((u) => (u.id === d.userId ? { ...u, isOnline: d.isOnline } : u))
+            );
+          } else if (type === 'user:updated') {
+            const updated = data as PublicUser;
+            setUsers((prev) => {
+              const exists = prev.some((u) => u.id === updated.id);
+              if (!exists) return [...prev, updated];
+              return prev.map((u) => (u.id === updated.id ? { ...u, ...updated } : u));
+            });
+            setUser((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated, email: prev.email, claimedQuests: prev.claimedQuests } : prev));
+          } else if (type === 'message:created') {
+            const msg = data as MessageItem;
+            const current = navRef.current;
+            const matches =
+              (current.kind === 'server' && msg.targetType === 'channel' && current.channelId === msg.targetId) ||
+              (current.kind === 'dm' && msg.targetType === 'dm' && current.threadId === msg.targetId);
+            if (matches) {
+              setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+            }
+          } else if (type === 'message:updated') {
+            const msg = data as MessageItem;
+            setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
+          } else if (type === 'message:deleted') {
+            const d = data as { messageId: string };
+            setMessages((prev) => prev.filter((m) => m.id !== d.messageId));
+          } else if (type === 'server:created') {
+            const srv = data as ServerItem;
+            setServers((prev) => (prev.some((s) => s.id === srv.id) ? prev : [...prev, srv]));
+          } else if (type === 'server:updated') {
+            const srv = data as ServerItem;
+            setServers((prev) => {
+              const exists = prev.some((s) => s.id === srv.id);
+              if (!exists) return [...prev, srv];
+              return prev.map((s) => (s.id === srv.id ? srv : s));
+            });
+          } else if (type === 'server:deleted') {
+            const d = data as { serverId: string };
+            setServers((prev) => prev.filter((s) => s.id !== d.serverId));
+            setNav((prev) =>
+              prev.kind === 'server' && prev.serverId === d.serverId ? { kind: 'friends' } : prev
+            );
+          } else if (type === 'dm:created') {
+            const thread = data as DmThread;
+            setDmThreads((prev) =>
+              prev.some((t) => t.id === thread.id) ? prev : [thread, ...prev]
+            );
+          } else if (type === 'friend:updated') {
+            const req = data as FriendRequest;
+            setFriendRequests((prev) => {
+              const exists = prev.some((r) => r.id === req.id);
+              if (!exists) return [req, ...prev];
+              return prev.map((r) => (r.id === req.id ? req : r));
+            });
+          } else if (type === 'shop:updated') {
+            setShopItems(data as ShopItem[]);
+          } else if (type === 'quest:updated') {
+            setQuests(data as QuestItem[]);
+          } else if (type === 'giveaway:updated') {
+            const gw = data as GiveawayItem;
+            setGiveaways((prev) => {
+              const exists = prev.some((g) => g.id === gw.id);
+              if (!exists) return [gw, ...prev];
+              return prev.map((g) => (g.id === gw.id ? gw : g));
+            });
+          } else if (type === 'giveaway:deleted') {
+            const d = data as { giveawayId: string };
+            setGiveaways((prev) => prev.filter((g) => g.id !== d.giveawayId));
+          } else if (type === 'voice:updated') {
+            setVoicePresence(data as Record<string, string[]>);
+          } else if (type === 'squad:updated') {
+            const sq = data as SquadItem;
+            setSquads((prev) => {
+              const exists = prev.some((x) => x.id === sq.id);
+              if (!exists) return [sq, ...prev];
+              return prev.map((x) => (x.id === sq.id ? sq : x));
+            });
+          } else if (type === 'squad:deleted') {
+            const d = data as { squadId: string };
+            setSquads((prev) => prev.filter((x) => x.id !== d.squadId));
+          } else if (type === 'call:invite') {
+            const d = data as IncomingCallState;
+            setIncomingCall(d);
+          } else if (type === 'call:accept') {
+            const d = data as { threadId: string };
+            if (activeCallRef.current?.threadId === d.threadId) {
+              setActiveCall((prev) => (prev ? { ...prev, status: 'connecting' } : prev));
+              void createAndSendOffer(d.threadId);
+            }
+          } else if (type === 'call:decline') {
+            const d = data as { threadId: string };
+            if (activeCallRef.current?.threadId === d.threadId) {
+              cleanupCallMedia();
+              setActiveCall(null);
+              notify('Call declined.', 'err');
+            }
+          } else if (type === 'call:hangup') {
+            const d = data as { threadId: string };
+            if (activeCallRef.current?.threadId === d.threadId) {
+              cleanupCallMedia();
+              setActiveCall(null);
+              notify('Call ended.');
+            }
+            setIncomingCall((prev) => (prev?.threadId === d.threadId ? null : prev));
+          } else if (type === 'call:signal') {
+            const d = data as { threadId: string; signal?: Record<string, unknown> };
+            if (d.signal) {
+              void handleIncomingSignal(d.threadId, d.signal);
+            }
+          }
+        } catch {
+          // Ignore malformed event
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) wsRef.current = null;
+        if (!closedByCleanup) {
+          retryTimer = window.setTimeout(connect, 2200);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closedByCleanup = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      ws?.close();
+      wsRef.current = null;
+    };
+  }, [user?.id]);
+
+  // --- WebRTC DM Voice / Video Call helpers ---
+  function sendWs(payload: Record<string, unknown>) {
+    const sock = wsRef.current;
+    if (sock && sock.readyState === WebSocket.OPEN) {
+      sock.send(JSON.stringify(payload));
+    }
+  }
+
+  function cleanupCallMedia() {
+    if (pcRef.current) {
+      try {
+        pcRef.current.close();
+      } catch {
+        // ignore
+      }
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    setLocalStream(null);
+    setRemoteStream(null);
+  }
+
+  function ensurePeerConnection(threadId: string): RTCPeerConnection {
+    if (pcRef.current) return pcRef.current;
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        sendWs({ type: 'call:signal', threadId, signal: { candidate: e.candidate.toJSON() } });
+      }
+    };
+    pc.ontrack = (e) => {
+      const stream = e.streams[0];
+      if (stream) {
+        setRemoteStream(stream);
+        setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+      }
+    };
+    const local = localStreamRef.current;
+    if (local) {
+      local.getTracks().forEach((track) => pc.addTrack(track, local));
+    }
+    pcRef.current = pc;
+    return pc;
+  }
+
+  async function acquireMedia(callType: 'voice' | 'video'): Promise<{ stream: MediaStream | null; note?: string }> {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      return { stream: null, note: 'Microphone/camera unavailable in this browser.' };
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === 'video',
+      });
+      return { stream };
+    } catch {
+      try {
+        const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        return {
+          stream: audioOnly,
+          note: callType === 'video' ? 'Camera unavailable — joined with voice.' : undefined,
+        };
+      } catch {
+        return { stream: null, note: 'Mic/camera permission denied — you can still share screen or take screenshots.' };
+      }
+    }
+  }
+
+  async function createAndSendOffer(threadId: string) {
+    try {
+      const pc = ensurePeerConnection(threadId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendWs({ type: 'call:signal', threadId, signal: { sdp: pc.localDescription } });
+    } catch {
+      // Ignore if peer closed early
+    }
+  }
+
+  async function handleIncomingSignal(threadId: string, signal: Record<string, unknown>) {
+    try {
+      const pc = ensurePeerConnection(threadId);
+      if (signal.sdp) {
+        const desc = new RTCSessionDescription(signal.sdp as RTCSessionDescriptionInit);
+        await pc.setRemoteDescription(desc);
+        if (desc.type === 'offer') {
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendWs({ type: 'call:signal', threadId, signal: { sdp: pc.localDescription } });
+          setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+        }
+      } else if (signal.candidate) {
+        await pc.addIceCandidate(new RTCIceCandidate(signal.candidate as RTCIceCandidateInit));
+      }
+    } catch {
+      // Ignore stale ICE / SDP signal
+    }
+  }
+
+  async function handleStartCall(threadId: string, partnerId: string, callType: 'voice' | 'video') {
+    cleanupCallMedia();
+    const { stream, note } = await acquireMedia(callType);
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    setActiveCall({
+      threadId,
+      partnerId,
+      callType,
+      status: 'calling',
+      startedAt: new Date().toISOString(),
+      muted: false,
+      cameraOff: callType !== 'video' || !stream?.getVideoTracks().length,
+      sharingScreen: false,
+      note,
+    });
+    sendWs({ type: 'call:invite', threadId, callType });
+  }
+
+  async function handleAcceptIncomingCall(callType: 'voice' | 'video') {
+    if (!incomingCall) return;
+    const { threadId, fromUserId } = incomingCall;
+    setIncomingCall(null);
+    setNav({ kind: 'dm', threadId });
+    cleanupCallMedia();
+    const { stream, note } = await acquireMedia(callType);
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    setActiveCall({
+      threadId,
+      partnerId: fromUserId,
+      callType,
+      status: 'connecting',
+      startedAt: new Date().toISOString(),
+      muted: false,
+      cameraOff: callType !== 'video' || !stream?.getVideoTracks().length,
+      sharingScreen: false,
+      note,
+    });
+    ensurePeerConnection(threadId);
+    sendWs({ type: 'call:accept', threadId, callType });
+  }
+
+  function handleDeclineIncomingCall() {
+    if (!incomingCall) return;
+    sendWs({ type: 'call:decline', threadId: incomingCall.threadId });
+    setIncomingCall(null);
+  }
+
+  function handleHangUpCall() {
+    if (activeCall) {
+      sendWs({ type: 'call:hangup', threadId: activeCall.threadId });
+    }
+    cleanupCallMedia();
+    setActiveCall(null);
+  }
+
+  function handleToggleCallMute() {
+    const stream = localStreamRef.current;
+    setActiveCall((prev) => {
+      if (!prev) return prev;
+      const nextMuted = !prev.muted;
+      stream?.getAudioTracks().forEach((t) => {
+        t.enabled = !nextMuted;
+      });
+      return { ...prev, muted: nextMuted };
+    });
+  }
+
+  async function handleToggleCallCamera() {
+    const call = activeCallRef.current;
+    if (!call) return;
+    const stream = localStreamRef.current;
+    const existingVideo = stream?.getVideoTracks()[0];
+    if (existingVideo) {
+      const nextOff = !call.cameraOff;
+      existingVideo.enabled = !nextOff;
+      setActiveCall((prev) => (prev ? { ...prev, cameraOff: nextOff, callType: nextOff ? prev.callType : 'video' } : prev));
+      return;
+    }
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const videoTrack = camStream.getVideoTracks()[0];
+      if (!videoTrack) return;
+      const nextLocal = stream ? new MediaStream([...stream.getAudioTracks(), videoTrack]) : new MediaStream([videoTrack]);
+      localStreamRef.current = nextLocal;
+      setLocalStream(nextLocal);
+      const pc = pcRef.current;
+      if (pc) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) await sender.replaceTrack(videoTrack);
+        else pc.addTrack(videoTrack, nextLocal);
+      }
+      setActiveCall((prev) => (prev ? { ...prev, cameraOff: false, callType: 'video' } : prev));
+    } catch {
+      notify('Could not access camera.', 'err');
+    }
+  }
+
+  async function handleToggleCallScreenShare() {
+    const call = activeCallRef.current;
+    if (!call) return;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      notify('Screen share is not supported in this browser.', 'err');
+      return;
+    }
+    if (call.sharingScreen) {
+      const stream = localStreamRef.current;
+      stream?.getVideoTracks().forEach((t) => t.stop());
+      const audioOnly = stream ? new MediaStream(stream.getAudioTracks()) : null;
+      localStreamRef.current = audioOnly;
+      setLocalStream(audioOnly);
+      setActiveCall((prev) => (prev ? { ...prev, sharingScreen: false } : prev));
+      return;
+    }
+    try {
+      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const track = screenStream.getVideoTracks()[0];
+      if (!track) return;
+      const audioTracks = localStreamRef.current?.getAudioTracks() || [];
+      const combined = new MediaStream([...audioTracks, track]);
+      localStreamRef.current = combined;
+      setLocalStream(combined);
+      const pc = pcRef.current;
+      if (pc) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) await sender.replaceTrack(track);
+        else pc.addTrack(track, combined);
+      }
+      track.onended = () => {
+        setActiveCall((prev) => (prev ? { ...prev, sharingScreen: false } : prev));
+      };
+      setActiveCall((prev) => (prev ? { ...prev, sharingScreen: true, cameraOff: false } : prev));
+    } catch {
+      notify('Screen share cancelled.', 'err');
+    }
+  }
+
+  async function handleTakeScreenshot(videoEl?: HTMLVideoElement | null, sourceLabel = 'StrikeChat') {
+    try {
+      const imageUrl = await captureScreenFrame(videoEl);
+      setScreenshot({ imageUrl, sourceLabel });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Screenshot cancelled.', 'err');
+    }
+  }
+
+  // Fetch messages when active channel/DM changes
+  useEffect(() => {
+    if (!user) return;
+    if (nav.kind !== 'server' && nav.kind !== 'dm') {
+      return;
+    }
+    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    let active = true;
+    setLoadingMessages(true);
+    apiRequest<{ messages: MessageItem[] }>(`/api/messages/${targetType}/${targetId}`)
+      .then((res) => {
+        if (active) setMessages(res.messages);
+      })
+      .catch(() => {
+        if (active) setMessages([]);
+      })
+      .finally(() => {
+        if (active) setLoadingMessages(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, nav]);
+
+  // Fetch Owner overview & contact inquiries when visiting Owner Panel
+  useEffect(() => {
+    if (!user?.isOwner || nav.kind !== 'owner') return;
+    apiRequest<{ stats: typeof ownerStats }>('/api/owner/overview')
+      .then((res) => setOwnerStats(res.stats))
+      .catch(() => {});
+    apiRequest<{ inquiries: ContactInquiry[] }>('/api/owner/inquiries')
+      .then((res) => setOwnerInquiries(res.inquiries))
+      .catch(() => {});
+  }, [user?.isOwner, nav.kind, servers.length, users.length, giveaways.length]);
+
+  // Close context menus / modals on Escape or window click
+  useEffect(() => {
+    const closeMenu = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setShowUserSettings(false);
+        setShowCreateServer(false);
+        setInviteServerId(null);
+        setBoostServerId(null);
+        setSettingsServerId(null);
+      }
+    };
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const userMap = useMemo(() => {
+    const map = new Map<string, PublicUser>();
+    for (const u of users) map.set(u.id, u);
+    return map;
+  }, [users]);
+
+  const acceptedFriends = useMemo(() => {
+    if (!user) return [];
+    return friendRequests
+      .filter((r) => r.status === 'accepted')
+      .map((r) => {
+        const id = r.fromUserId === user.id ? r.toUserId : r.fromUserId;
+        return userMap.get(id);
+      })
+      .filter((u): u is PublicUser => Boolean(u));
+  }, [friendRequests, user, userMap]);
+
+  // Load Squad Finder list when signed in
+  useEffect(() => {
+    if (!user) return;
+    apiRequest<{ squads: SquadItem[] }>('/api/squads')
+      .then((res) => setSquads(res.squads || []))
+      .catch(() => {});
+  }, [user?.id]);
+
+  const activeServer =
+    nav.kind === 'server' || nav.kind === 'leaderboard' || (nav.kind === 'squads' && nav.serverId)
+      ? servers.find((s) => s.id === (nav as { serverId?: string }).serverId) ?? null
+      : null;
+  const activeChannel =
+    nav.kind === 'server' && activeServer
+      ? activeServer.channels.find((c) => c.id === nav.channelId) ?? activeServer.channels[0] ?? null
+      : null;
+  const activeDmThread =
+    nav.kind === 'dm' ? dmThreads.find((t) => t.id === nav.threadId) ?? null : null;
+
+  const isHomeSection =
+    nav.kind === 'friends' ||
+    (nav.kind === 'squads' && !nav.serverId) ||
+    nav.kind === 'dm' ||
+    nav.kind === 'shop' ||
+    nav.kind === 'quests' ||
+    nav.kind === 'player' ||
+    nav.kind === 'owner' ||
+    nav.kind === 'contact' ||
+    nav.kind === 'pricing' ||
+    nav.kind === 'terms' ||
+    nav.kind === 'privacy';
+
+  if (booting) {
+    return (
+      <div className="min-h-screen bg-[#09090B] flex flex-col items-center justify-center gap-4">
+        <StrikeMark size={44} />
+        <div className="font-display font-bold text-lg text-white">Loading StrikeChat...</div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    if (publicPage === 'contact') {
+      return (
+        <ContactUsPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+        />
+      );
+    }
+    if (publicPage === 'pricing') {
+      return (
+        <PricingPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+          onSelectPlan={() => setPublicPage(null)}
+        />
+      );
+    }
+    if (publicPage === 'terms') {
+      return (
+        <TermsPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+        />
+      );
+    }
+    if (publicPage === 'privacy') {
+      return (
+        <PrivacyPolicyPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+        />
+      );
+    }
+    return <AuthView onAuthenticated={applyBootstrap} onOpenPage={setPublicPage} />;
+  }
+
+  const contextServer = contextMenu ? servers.find((s) => s.id === contextMenu.serverId) ?? null : null;
+  const inviteServer = inviteServerId ? servers.find((s) => s.id === inviteServerId) ?? null : null;
+  const boostServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
+  const settingsServer = settingsServerId ? servers.find((s) => s.id === settingsServerId) ?? null : null;
+
+  // --- Handlers ---
+  async function handleLogout() {
+    await apiRequest('/api/auth/logout', { method: 'POST' });
+    setUser(null);
+    setShowUserSettings(false);
+    setMessages([]);
+  }
+
+  async function handleOpenDm(targetUserId: string) {
+    const res = await apiRequest<{ thread: DmThread }>('/api/dms', {
+      method: 'POST',
+      body: JSON.stringify({ userId: targetUserId }),
+    });
+    setDmThreads((prev) =>
+      prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
+    );
+    setNav({ kind: 'dm', threadId: res.thread.id });
+  }
+
+  async function handleSendMessage(
+    content: string,
+    gifId?: string | null,
+    imageUrl?: string | null
+  ) {
+    if (nav.kind !== 'server' && nav.kind !== 'dm') return;
+    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    try {
+      const res = await apiRequest<{ message: MessageItem; user: PublicUser }>('/api/messages', {
+        method: 'POST',
+        body: JSON.stringify({ targetType, targetId, content, gifId, imageUrl }),
+      });
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+      );
+      setUser(res.user);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to send message.', 'err');
+    }
+  }
+
+  async function handleEditMessage(messageId: string, content: string) {
+    const res = await apiRequest<{ message: MessageItem }>(`/api/messages/${messageId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ content }),
+    });
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+  }
+
+  async function handleDeleteMessage(messageId: string) {
+    await apiRequest(`/api/messages/${messageId}`, { method: 'DELETE' });
+    setMessages((prev) => prev.filter((m) => m.id !== messageId));
+  }
+
+  async function handleToggleReaction(messageId: string, emoji: string) {
+    const res = await apiRequest<{ message: MessageItem }>(`/api/messages/${messageId}/react`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji }),
+    });
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+  }
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-[#09090B] text-white select-none">
+      {/* 1. Leftmost Server Rail (72px) */}
+      <nav
+        aria-label="Servers"
+        className="w-[72px] shrink-0 bg-[#070709] border-r border-white/[0.06] flex flex-col items-center py-3 gap-2 overflow-y-auto"
+      >
+        {/* Home / DMs Button */}
+        <button
+          type="button"
+          onClick={() => setNav({ kind: 'friends' })}
+          className={`relative w-12 h-12 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
+            isHomeSection
+              ? 'ring-2 ring-[#FF6A00] rounded-xl'
+              : 'hover:rounded-xl opacity-90 hover:opacity-100'
+          }`}
+          title="StrikeChat Home & DMs"
+        >
+          <StrikeMark size={44} />
+        </button>
+
+        <div className="w-8 h-px bg-white/10 my-1 shrink-0" />
+
+        {/* Server Icons */}
+        {servers.map((srv) => {
+          const active = nav.kind === 'server' && nav.serverId === srv.id;
+          return (
+            <div key={srv.id} className="relative flex items-center justify-center w-full group">
+              {active && (
+                <span className="absolute left-0 w-1 h-8 rounded-r-full bg-[#FF6A00]" />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const firstText = srv.channels.find((c) => c.type === 'text') ?? srv.channels[0];
+                  if (firstText) {
+                    setNav({ kind: 'server', serverId: srv.id, channelId: firstText.id });
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setContextMenu({
+                    x: Math.min(e.clientX, window.innerWidth - 220),
+                    y: Math.min(e.clientY, window.innerHeight - 200),
+                    serverId: srv.id,
+                  });
+                }}
+                style={{ backgroundColor: srv.iconColor }}
+                className={`w-12 h-12 flex items-center justify-center font-display font-extrabold text-sm transition-all cursor-pointer ${
+                  srv.iconColor.toLowerCase() === '#ffffff' ? 'text-zinc-950' : 'text-white'
+                } ${
+                  active
+                    ? 'rounded-xl ring-2 ring-[#FF6A00]'
+                    : 'rounded-3xl hover:rounded-xl hover:opacity-95'
+                }`}
+                title={`${srv.name} (Right-click for Invite, Boost, Settings)`}
+              >
+                {srv.icon}
+              </button>
+            </div>
+          );
+        })}
+
+        {/* Add / Join Server */}
+        <button
+          type="button"
+          onClick={() => setShowCreateServer(true)}
+          className="w-12 h-12 rounded-3xl hover:rounded-xl bg-[#141418] hover:bg-[#FF6A00] text-[#FF6A00] hover:text-white border border-white/[0.08] flex items-center justify-center transition-all cursor-pointer shrink-0"
+          title="Create or Join a Server"
+        >
+          <Plus className="w-5 h-5" />
+        </button>
+
+        {/* Bottom quick links */}
+        <div className="mt-auto pt-3 flex flex-col items-center gap-2 shrink-0">
+          <div className="w-8 h-px bg-white/10" />
+          <button
+            type="button"
+            onClick={() => setNav({ kind: 'shop' })}
+            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              nav.kind === 'shop'
+                ? 'bg-[#FF6A00] text-white'
+                : 'bg-[#141418] text-zinc-400 hover:text-white'
+            }`}
+            title="Sparks Shop"
+          >
+            <ShoppingBag className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setNav({ kind: 'quests' })}
+            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              nav.kind === 'quests'
+                ? 'bg-[#FF6A00] text-white'
+                : 'bg-[#141418] text-zinc-400 hover:text-white'
+            }`}
+            title="Quests & Giveaways"
+          >
+            <Gift className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setNav({ kind: 'owner' })}
+            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              nav.kind === 'owner'
+                ? 'bg-[#FF6A00] text-white'
+                : 'bg-[#141418] text-zinc-400 hover:text-[#FF8A33]'
+            }`}
+            title="Owner Panel"
+          >
+            <Crown className="w-4 h-4" />
+          </button>
+        </div>
+      </nav>
+
+      {/* 2. Secondary Navigation Sidebar (240px) */}
+      <aside className="hidden md:flex flex-col w-60 shrink-0 bg-[#101014] border-r border-white/[0.06] min-h-0">
+        {isHomeSection ? (
+          <>
+            <div className="h-14 shrink-0 px-4 border-b border-white/[0.07] flex items-center justify-between">
+              <span className="font-display font-extrabold text-white tracking-tight text-lg">
+                StrikeChat
+              </span>
+              <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-[#FF8A33]">
+                <SparkIcon className="w-3.5 h-3.5" />
+                {user.isOwner ? '∞' : user.sparks.toLocaleString()}
+              </span>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-5">
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'friends' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    nav.kind === 'friends'
+                      ? 'bg-[#FF6A00]/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Users className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Friends</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'squads' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    nav.kind === 'squads' && !nav.serverId
+                      ? 'bg-[#FF6A00]/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Gamepad2 className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Squad Finder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'shop' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    nav.kind === 'shop'
+                      ? 'bg-[#FF6A00]/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <ShoppingBag className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Sparks Shop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'quests' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    nav.kind === 'quests'
+                      ? 'bg-[#FF6A00]/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Gift className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Quests & Giveaways</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'player' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    nav.kind === 'player'
+                      ? 'bg-[#FF6A00]/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Zap className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Flare</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'owner' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    nav.kind === 'owner'
+                      ? 'bg-[#FF6A00]/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Crown className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Owner Panel</span>
+                </button>
+              </div>
+
+              <div className="px-3 pt-3 border-t border-white/[0.06] flex flex-wrap gap-x-3 gap-y-1.5 text-[11px] text-zinc-500">
+                {(
+                  [
+                    { id: 'contact', label: 'Contact' },
+                    { id: 'pricing', label: 'Pricing' },
+                    { id: 'terms', label: 'Terms' },
+                    { id: 'privacy', label: 'Privacy' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setNav({ kind: item.id })}
+                    className={`cursor-pointer transition-colors ${
+                      nav.kind === item.id ? 'text-[#FF8A33]' : 'hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <div className="px-3 mb-1.5 text-[11px] font-semibold text-zinc-500 flex items-center justify-between">
+                  <span>Direct Messages</span>
+                  <button
+                    type="button"
+                    onClick={() => setNav({ kind: 'friends' })}
+                    className="hover:text-white cursor-pointer"
+                    title="Start a DM"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {dmThreads.length === 0 ? (
+                  <p className="px-3 py-2 text-xs text-zinc-500">
+                    No conversations yet. Message a friend from Friends.
+                  </p>
+                ) : (
+                  <div className="space-y-0.5">
+                    {dmThreads.map((thread) => {
+                      const otherId = thread.participantIds.find((id) => id !== user.id) ?? user.id;
+                      const other = userMap.get(otherId);
+                      if (!other) return null;
+                      const active = nav.kind === 'dm' && nav.threadId === thread.id;
+                      return (
+                        <button
+                          key={thread.id}
+                          type="button"
+                          onClick={() => setNav({ kind: 'dm', threadId: thread.id })}
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-white/10 text-white'
+                              : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <StrikeAvatar user={other} shopItems={shopItems} size="sm" showPresence />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium truncate text-white">
+                              {other.displayName}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 truncate">
+                              @{other.username}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        ) : activeServer ? (
+          <>
+            <div className="h-14 shrink-0 px-4 border-b border-white/[0.07] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-display font-bold text-white text-sm truncate">
+                  {activeServer.name}
+                </div>
+                <div className="text-[11px] font-mono-tabular text-zinc-500">
+                  {activeServer.boostCount} boosts · {activeServer.memberIds.length} members
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsServerId(activeServer.id)}
+                className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                title="Server Settings"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-2.5 pt-2.5 pb-1 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setInviteServerId(activeServer.id)}
+                className="flex items-center justify-center gap-1 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/10 text-xs font-medium text-zinc-200 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5 text-[#FF6A00]" />
+                <span>Invite</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBoostServerId(activeServer.id)}
+                className="flex items-center justify-center gap-1 py-1.5 rounded-md bg-white/[0.05] hover:bg-[#FF6A00]/20 text-xs font-medium text-zinc-200 cursor-pointer"
+              >
+                <Rocket className="w-3.5 h-3.5 text-[#FF6A00]" />
+                <span>Boost</span>
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-5">
+              {/* Server Highlights: Leaderboard & Squad Finder */}
+              <div className="space-y-0.5 pb-2 border-b border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'leaderboard', serverId: activeServer.id })}
+                  className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                    nav.kind === 'leaderboard'
+                      ? 'bg-[#FF6A00]/15 text-white font-medium'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Trophy className="w-4 h-4 shrink-0 text-[#FF6A00]" />
+                  <span className="truncate">Leaderboard</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNav({ kind: 'squads', serverId: activeServer.id })}
+                  className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                    nav.kind === 'squads' && nav.serverId === activeServer.id
+                      ? 'bg-[#FF6A00]/15 text-white font-medium'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Gamepad2 className="w-4 h-4 shrink-0 text-[#FF6A00]" />
+                  <span className="truncate">Squad Finder</span>
+                </button>
+              </div>
+
+              {/* Text Channels */}
+              <div>
+                <div className="px-2 mb-1 text-[11px] font-semibold text-zinc-500">
+                  Text Channels
+                </div>
+                <div className="space-y-0.5">
+                  {activeServer.channels
+                    .filter((c) => c.type === 'text')
+                    .map((ch) => {
+                      const active = activeChannel?.id === ch.id;
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() =>
+                            setNav({
+                              kind: 'server',
+                              serverId: activeServer.id,
+                              channelId: ch.id,
+                            })
+                          }
+                          className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#FF6A00]/15 text-white font-medium'
+                              : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <Hash className={`w-4 h-4 shrink-0 ${active ? 'text-[#FF6A00]' : 'text-zinc-500'}`} />
+                          <span className="truncate">{ch.name}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+
+              {/* Voice Lounges */}
+              <div>
+                <div className="px-2 mb-1 text-[11px] font-semibold text-zinc-500">
+                  Voice Lounges
+                </div>
+                <div className="space-y-1">
+                  {activeServer.channels
+                    .filter((c) => c.type === 'voice')
+                    .map((ch) => {
+                      const membersInRoom = voicePresence[ch.id] ?? [];
+                      const amInRoom = membersInRoom.includes(user.id);
+                      return (
+                        <div key={ch.id}>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await apiRequest<{
+                                voicePresence: Record<string, string[]>;
+                                joined: boolean;
+                              }>(`/api/voice/${ch.id}/toggle`, { method: 'POST' });
+                              setVoicePresence(res.voicePresence);
+                              notify(res.joined ? `Joined ${ch.name}` : `Left ${ch.name}`);
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                              amInRoom
+                                ? 'bg-[#FF6A00]/20 text-white font-medium'
+                                : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Volume2 className={`w-4 h-4 shrink-0 ${amInRoom ? 'text-[#FF6A00]' : 'text-zinc-500'}`} />
+                              <span className="truncate">{ch.name}</span>
+                            </span>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              {amInRoom && (
+                                <span
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleTakeScreenshot(null, `Voice: ${ch.name}`);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.stopPropagation();
+                                      void handleTakeScreenshot(null, `Voice: ${ch.name}`);
+                                    }
+                                  }}
+                                  className="p-1 rounded hover:bg-white/15 text-[#FF9D52] cursor-pointer"
+                                  title="Take Screenshot of Voice Channel"
+                                >
+                                  <Camera className="w-3.5 h-3.5" />
+                                </span>
+                              )}
+                              {membersInRoom.length > 0 && (
+                                <span className="text-[11px] font-mono-tabular text-[#FF8A33]">
+                                  {membersInRoom.length}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                          {membersInRoom.length > 0 && (
+                            <div className="pl-7 pt-1 space-y-1">
+                              {membersInRoom.map((uid) => {
+                                const member = userMap.get(uid);
+                                if (!member) return null;
+                                return (
+                                  <div key={uid} className="flex items-center gap-2 text-xs text-zinc-300">
+                                    <StrikeAvatar user={member} shopItems={shopItems} size="xs" />
+                                    <span className="truncate">{member.displayName}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        {/* Bottom Current User Strip */}
+        <div className="h-[60px] shrink-0 px-2.5 bg-[#0A0A0D] border-t border-white/[0.07] flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowUserSettings(true)}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left px-1.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
+          >
+            <StrikeAvatar user={user} shopItems={shopItems} size="sm" showPresence />
+            <div className="min-w-0 flex-1">
+              <StrikeName user={user} shopItems={shopItems} showTags={false} className="text-xs" />
+              {user.currentActivity ? (
+                <GameActivityInline activity={user.currentActivity} />
+              ) : (
+                <div className="text-[11px] text-zinc-500 truncate">
+                  {user.customStatus || `@${user.username}`}
+                </div>
+              )}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowUserSettings(true)}
+            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            title="User Settings & Edit Profile"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </aside>
+
+      {/* 3. Main Viewport */}
+      <main className="flex-1 min-w-0 min-h-0 flex flex-col select-text">
+        {nav.kind === 'friends' && (
+          <FriendsView
+            currentUser={user}
+            users={users}
+            friendRequests={friendRequests}
+            shopItems={shopItems}
+            onSendFriendRequest={async (identifier) => {
+              const res = await apiRequest<{ request: FriendRequest; user: PublicUser }>(
+                '/api/friends/request',
+                {
+                  method: 'POST',
+                  body: JSON.stringify({ identifier }),
+                }
+              );
+              setFriendRequests((prev) =>
+                prev.some((r) => r.id === res.request.id) ? prev : [res.request, ...prev]
+              );
+              setUser(res.user);
+              notify('Friend request sent.');
+            }}
+            onRespondRequest={async (requestId, action) => {
+              const res = await apiRequest<{ request: FriendRequest }>(
+                `/api/friends/${requestId}/respond`,
+                {
+                  method: 'POST',
+                  body: JSON.stringify({ action }),
+                }
+              );
+              setFriendRequests((prev) =>
+                prev.map((r) => (r.id === requestId ? res.request : r))
+              );
+              notify(
+                action === 'accept'
+                  ? 'Friend request accepted.'
+                  : action === 'decline'
+                  ? 'Request declined.'
+                  : 'Friend removed.'
+              );
+            }}
+            onOpenDm={handleOpenDm}
+          />
+        )}
+
+        {(nav.kind === 'server' || nav.kind === 'dm') && (
+          <ChatView
+            currentUser={user}
+            users={users}
+            servers={servers}
+            shopItems={shopItems}
+            messages={messages}
+            loadingMessages={loadingMessages}
+            targetType={nav.kind === 'server' ? 'channel' : 'dm'}
+            server={activeServer}
+            channel={activeChannel}
+            dmThread={activeDmThread}
+            onSendMessage={handleSendMessage}
+            onEditMessage={handleEditMessage}
+            onDeleteMessage={handleDeleteMessage}
+            onToggleReaction={handleToggleReaction}
+            onOpenInvite={activeServer ? () => setInviteServerId(activeServer.id) : undefined}
+            onOpenBoost={activeServer ? () => setBoostServerId(activeServer.id) : undefined}
+            onOpenServerSettings={
+              activeServer ? () => setSettingsServerId(activeServer.id) : undefined
+            }
+            onStartDm={handleOpenDm}
+            activeCall={activeCall}
+            localStream={localStream}
+            remoteStream={remoteStream}
+            onStartCall={handleStartCall}
+            onToggleCallMute={handleToggleCallMute}
+            onToggleCallCamera={handleToggleCallCamera}
+            onToggleCallScreenShare={handleToggleCallScreenShare}
+            onHangUpCall={handleHangUpCall}
+            onTakeScreenshot={handleTakeScreenshot}
+            onOpenGiveaways={() => setNav({ kind: 'quests' })}
+            botCatalog={botCatalog}
+            onRunSlashCommand={
+              activeServer && activeChannel
+                ? async (input: string) => {
+                    try {
+                      const res = await apiRequest<{
+                        message?: MessageItem;
+                        server?: ServerItem;
+                        openBotDashboard?: { serverId: string; botId: string | null };
+                      }>(
+                        `/api/servers/${activeServer.id}/channels/${activeChannel.id}/command`,
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({ input }),
+                        }
+                      );
+                      if (res.server) {
+                        setServers((prev) =>
+                          prev.map((s) => (s.id === res.server!.id ? res.server! : s))
+                        );
+                      }
+                      if (res.openBotDashboard) {
+                        if (res.openBotDashboard.botId) {
+                          setDirectBotDash({
+                            serverId: res.openBotDashboard.serverId,
+                            botId: res.openBotDashboard.botId,
+                          });
+                        } else {
+                          setSettingsServerId(res.openBotDashboard.serverId);
+                        }
+                      }
+                    } catch (err) {
+                      notify(
+                        err instanceof Error ? err.message : 'Command failed.',
+                        'err'
+                      );
+                      throw err;
+                    }
+                  }
+                : undefined
+            }
+          />
+        )}
+
+        {nav.kind === 'leaderboard' && activeServer && (
+          <LeaderboardView
+            server={activeServer}
+            currentUser={user}
+            shopItems={shopItems}
+            onStartDm={handleOpenDm}
+          />
+        )}
+
+        {nav.kind === 'squads' && (
+          <SquadFinderView
+            currentUser={user}
+            users={users}
+            squads={squads}
+            servers={servers}
+            activeServer={nav.serverId ? activeServer : null}
+            shopItems={shopItems}
+            onCreateSquad={async (payload) => {
+              const res = await apiRequest<{ squad: SquadItem }>('/api/squads', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+              });
+              setSquads((prev) =>
+                prev.some((s) => s.id === res.squad.id) ? prev : [res.squad, ...prev]
+              );
+              notify(`Posted ${res.squad.game} squad!`);
+            }}
+            onJoinSquad={async (sq) => {
+              const res = await apiRequest<{ squad: SquadItem; joined?: boolean; requested?: boolean }>(
+                `/api/squads/${sq.id}/join`,
+                { method: 'POST' }
+              );
+              setSquads((prev) => prev.map((s) => (s.id === sq.id ? res.squad : s)));
+              if (res.joined) {
+                notify(`Joined ${sq.game} squad!`);
+              } else {
+                notify(`Join request sent to the ${sq.game} squad host!`);
+              }
+            }}
+            onCancelRequest={async (squadId) => {
+              const res = await apiRequest<{ squad: SquadItem }>(
+                `/api/squads/${squadId}/requests/cancel`,
+                { method: 'POST' }
+              );
+              setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad : s)));
+              notify('Join request canceled.');
+            }}
+            onRespondRequest={async (squadId, targetUserId, action) => {
+              const res = await apiRequest<{ squad: SquadItem }>(
+                `/api/squads/${squadId}/requests/${targetUserId}/respond`,
+                { method: 'POST', body: JSON.stringify({ action }) }
+              );
+              setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad : s)));
+              notify(action === 'accept' ? 'Player accepted into your squad!' : 'Join request declined.');
+            }}
+            onKickMember={async (squadId, targetUserId) => {
+              const res = await apiRequest<{ squad: SquadItem }>(
+                `/api/squads/${squadId}/kick/${targetUserId}`,
+                { method: 'POST' }
+              );
+              setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad : s)));
+              notify('Member kicked from squad.');
+            }}
+            onLeaveSquad={async (squadId) => {
+              const res = await apiRequest<{ squad?: SquadItem; deleted?: boolean }>(
+                `/api/squads/${squadId}/leave`,
+                { method: 'POST' }
+              );
+              if (res.deleted) {
+                setSquads((prev) => prev.filter((s) => s.id !== squadId));
+              } else if (res.squad) {
+                setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad! : s)));
+              }
+              notify('Left squad.');
+            }}
+            onDeleteSquad={async (squadId) => {
+              await apiRequest(`/api/squads/${squadId}`, { method: 'DELETE' });
+              setSquads((prev) => prev.filter((s) => s.id !== squadId));
+              notify('Squad closed.');
+            }}
+            onStartDm={handleOpenDm}
+          />
+        )}
+
+        {nav.kind === 'shop' && (
+          <ShopView
+            currentUser={user}
+            shopItems={shopItems}
+            onBuyItem={async (itemId) => {
+              try {
+                const res = await apiRequest<{ user: PublicUser; item: ShopItem }>(
+                  `/api/shop/buy/${itemId}`,
+                  { method: 'POST' }
+                );
+                setUser(res.user);
+                notify(`Purchased ${res.item.name}.`);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Purchase failed.', 'err');
+              }
+            }}
+            onEquipItem={async (category, itemId) => {
+              const res = await apiRequest<{ user: PublicUser }>('/api/me/equip', {
+                method: 'POST',
+                body: JSON.stringify({ category, itemId }),
+              });
+              setUser(res.user);
+              notify(itemId ? 'Equipped to your profile.' : 'Unequipped.');
+            }}
+          />
+        )}
+
+        {nav.kind === 'quests' && (
+          <QuestsView
+            currentUser={user}
+            quests={quests}
+            giveaways={giveaways}
+            shopItems={shopItems}
+            onClaimQuest={async (questId) => {
+              try {
+                const res = await apiRequest<{ user: PublicUser; reward: number }>(
+                  `/api/quests/${questId}/claim`,
+                  { method: 'POST' }
+                );
+                setUser(res.user);
+                notify(`Claimed +${res.reward} Sparks.`);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Could not claim quest.', 'err');
+              }
+            }}
+            onEnterGiveaway={async (giveawayId) => {
+              try {
+                const res = await apiRequest<{ giveaway: GiveawayItem }>(
+                  `/api/giveaways/${giveawayId}/enter`,
+                  { method: 'POST' }
+                );
+                setGiveaways((prev) =>
+                  prev.map((g) => (g.id === giveawayId ? res.giveaway : g))
+                );
+                notify('Entered giveaway.');
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Could not enter.', 'err');
+              }
+            }}
+            onSetActivity={async (gameName) => {
+              const res = await apiRequest<{ user: PublicUser }>('/api/me/activity', {
+                method: 'PATCH',
+                body: JSON.stringify({ name: gameName }),
+              });
+              setUser(res.user);
+              notify(
+                gameName
+                  ? `Now tracking ${gameName} playtime!`
+                  : 'Paused game tracking (progress saved).'
+              );
+            }}
+          />
+        )}
+
+        {nav.kind === 'player' && (
+          <PlayerView
+            currentUser={user}
+            onOpenContact={() => setNav({ kind: 'contact' })}
+          />
+        )}
+
+        {nav.kind === 'owner' && (
+          <OwnerPanelView
+            currentUser={user}
+            users={users}
+            shopItems={shopItems}
+            quests={quests}
+            giveaways={giveaways}
+            ownerPasscodeConfigured={ownerPasscodeConfigured}
+            stats={ownerStats}
+            onClaimOwner={async (passcode) => {
+              const res = await apiRequest<{ user: PublicUser }>('/api/owner/claim', {
+                method: 'POST',
+                body: JSON.stringify({ passcode }),
+              });
+              setUser(res.user);
+              notify('Owner Panel unlocked.');
+            }}
+            onCreateShopItem={async (data: {
+              name: string;
+              description: string;
+              category: ShopCategory;
+              priceSparks: number;
+              rarity: ShopRarity;
+              visualKey: string;
+              playerOnly?: boolean;
+            }) => {
+              const res = await apiRequest<{ shopItems: ShopItem[] }>('/api/owner/shop', {
+                method: 'POST',
+                body: JSON.stringify(data),
+              });
+              setShopItems(res.shopItems);
+              notify('Shop item published.');
+            }}
+            onDeleteShopItem={async (itemId) => {
+              const res = await apiRequest<{ shopItems: ShopItem[] }>(`/api/owner/shop/${itemId}`, {
+                method: 'DELETE',
+              });
+              setShopItems(res.shopItems);
+              notify('Shop item removed.');
+            }}
+            onCreateQuest={async (data: {
+              title: string;
+              description: string;
+              rewardSparks: number;
+              actionType: QuestActionType;
+              targetCount: number;
+              targetGame?: string;
+            }) => {
+              const res = await apiRequest<{ quests: QuestItem[] }>('/api/owner/quests', {
+                method: 'POST',
+                body: JSON.stringify(data),
+              });
+              setQuests(res.quests);
+              notify('Quest added.');
+            }}
+            onToggleQuest={async (questId, active) => {
+              const res = await apiRequest<{ quests: QuestItem[] }>(`/api/owner/quests/${questId}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ active }),
+              });
+              setQuests(res.quests);
+              notify(active ? 'Quest reactivated.' : 'Quest ended.');
+            }}
+            onDeleteQuest={async (questId) => {
+              const res = await apiRequest<{ quests: QuestItem[] }>(`/api/owner/quests/${questId}`, {
+                method: 'DELETE',
+              });
+              setQuests(res.quests);
+              notify('Quest deleted.');
+            }}
+            onCreateGiveaway={async (data) => {
+              const res = await apiRequest<{ giveaways: GiveawayItem[] }>('/api/owner/giveaways', {
+                method: 'POST',
+                body: JSON.stringify(data),
+              });
+              setGiveaways(res.giveaways);
+              notify('Giveaway launched.');
+            }}
+            onDrawGiveaway={async (giveawayId) => {
+              try {
+                const res = await apiRequest<{ giveaway: GiveawayItem }>(
+                  `/api/owner/giveaways/${giveawayId}/draw`,
+                  { method: 'POST' }
+                );
+                setGiveaways((prev) =>
+                  prev.map((g) => (g.id === giveawayId ? res.giveaway : g))
+                );
+                notify(`Winner drawn: ${res.giveaway.winnerName}.`);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Could not draw winner.', 'err');
+              }
+            }}
+            onDeleteGiveaway={async (giveawayId) => {
+              const res = await apiRequest<{ giveaways: GiveawayItem[] }>(
+                `/api/owner/giveaways/${giveawayId}`,
+                { method: 'DELETE' }
+              );
+              setGiveaways(res.giveaways);
+              notify('Giveaway removed.');
+            }}
+            onGrantSparks={async (userId, amount) => {
+              await apiRequest('/api/owner/grant-sparks', {
+                method: 'POST',
+                body: JSON.stringify({ userId, amount }),
+              });
+              notify(`Updated Sparks by ${amount >= 0 ? `+${amount}` : amount}.`);
+            }}
+            inquiries={ownerInquiries}
+            onDeleteInquiry={async (inquiryId) => {
+              const res = await apiRequest<{ inquiries: ContactInquiry[] }>(
+                `/api/owner/inquiries/${inquiryId}`,
+                { method: 'DELETE' }
+              );
+              setOwnerInquiries(res.inquiries);
+              notify('Inquiry removed.');
+            }}
+          />
+        )}
+
+        {nav.kind === 'contact' && (
+          <ContactUsPage
+            isAuthenticated={true}
+            defaultName={user.displayName}
+            defaultEmail={user.email || ''}
+            onNavigate={(page) => setNav({ kind: page })}
+            onBack={() => setNav({ kind: 'friends' })}
+          />
+        )}
+
+        {nav.kind === 'pricing' && (
+          <PricingPage
+            isAuthenticated={true}
+            isPlayer={user.isPlayer}
+            onNavigate={(page) => setNav({ kind: page })}
+            onBack={() => setNav({ kind: 'friends' })}
+            onSelectPlan={() => setNav({ kind: 'player' })}
+          />
+        )}
+
+        {nav.kind === 'terms' && (
+          <TermsPage
+            isAuthenticated={true}
+            onNavigate={(page) => setNav({ kind: page })}
+            onBack={() => setNav({ kind: 'friends' })}
+          />
+        )}
+
+        {nav.kind === 'privacy' && (
+          <PrivacyPolicyPage
+            isAuthenticated={true}
+            onNavigate={(page) => setNav({ kind: page })}
+            onBack={() => setNav({ kind: 'friends' })}
+          />
+        )}
+      </main>
+
+      {/* Right-click Server Context Menu */}
+      {contextMenu && contextServer && (
+        <div
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-52 py-1.5 rounded-xl bg-[#16161C] border border-white/15 shadow-2xl anim-strike-enter"
+        >
+          <div className="px-3 py-1.5 text-xs font-semibold text-zinc-400 border-b border-white/[0.07] truncate">
+            {contextServer.name}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setInviteServerId(contextServer.id);
+              setContextMenu(null);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-[#FF6A00] transition-colors cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Invite Friends</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBoostServerId(contextServer.id);
+              setContextMenu(null);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-[#FF6A00] transition-colors cursor-pointer"
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            <span>Boost Server</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsServerId(contextServer.id);
+              setContextMenu(null);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Server Settings</span>
+          </button>
+          {!contextServer.isOfficial && (
+            <>
+              <div className="my-1 h-px bg-white/[0.07]" />
+              {contextServer.ownerId === user.id || user.isOwner ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiRequest(`/api/servers/${contextServer.id}`, { method: 'DELETE' });
+                    setServers((prev) => prev.filter((s) => s.id !== contextServer.id));
+                    if (nav.kind === 'server' && nav.serverId === contextServer.id) {
+                      setNav({ kind: 'friends' });
+                    }
+                    setContextMenu(null);
+                    notify('Server deleted.');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Server</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiRequest(`/api/servers/${contextServer.id}/leave`, { method: 'POST' });
+                    setServers((prev) => prev.filter((s) => s.id !== contextServer.id));
+                    if (nav.kind === 'server' && nav.serverId === contextServer.id) {
+                      setNav({ kind: 'friends' });
+                    }
+                    setContextMenu(null);
+                    notify('Left server.');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Leave Server</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Modals */}
+      <UserSettingsModal
+        open={showUserSettings}
+        user={user}
+        shopItems={shopItems}
+        onClose={() => setShowUserSettings(false)}
+        onUserUpdated={(updated) => setUser(updated)}
+        onSaveProfile={async (updates) => {
+          const res = await apiRequest<{ user: PublicUser }>('/api/me/profile', {
+            method: 'PATCH',
+            body: JSON.stringify(updates),
+          });
+          setUser(res.user);
+          notify('Profile saved.');
+        }}
+        onEquipItem={async (category, itemId) => {
+          const res = await apiRequest<{ user: PublicUser }>('/api/me/equip', {
+            method: 'POST',
+            body: JSON.stringify({ category, itemId }),
+          });
+          setUser(res.user);
+          notify(itemId ? 'Cosmetic equipped.' : 'Cosmetic removed.');
+        }}
+        onLogout={handleLogout}
+      />
+
+      <CreateServerModal
+        open={showCreateServer}
+        onClose={() => setShowCreateServer(false)}
+        onCreate={async (name, description, iconColor) => {
+          const res = await apiRequest<{ server: ServerItem; user: PublicUser }>('/api/servers', {
+            method: 'POST',
+            body: JSON.stringify({ name, description, iconColor }),
+          });
+          setServers((prev) =>
+            prev.some((s) => s.id === res.server.id) ? prev : [...prev, res.server]
+          );
+          setUser(res.user);
+          setNav({
+            kind: 'server',
+            serverId: res.server.id,
+            channelId: res.server.channels[0].id,
+          });
+          notify(`Created ${res.server.name}.`);
+        }}
+        onJoin={async (inviteCode) => {
+          const res = await apiRequest<{ server: ServerItem; user: PublicUser }>(
+            '/api/servers/join',
+            {
+              method: 'POST',
+              body: JSON.stringify({ inviteCode }),
+            }
+          );
+          setServers((prev) =>
+            prev.some((s) => s.id === res.server.id) ? prev : [...prev, res.server]
+          );
+          setUser(res.user);
+          setNav({
+            kind: 'server',
+            serverId: res.server.id,
+            channelId: res.server.channels[0].id,
+          });
+          notify(`Joined ${res.server.name}.`);
+        }}
+      />
+
+      <InviteModal
+        server={inviteServer}
+        friends={acceptedFriends}
+        shopItems={shopItems}
+        onClose={() => setInviteServerId(null)}
+        onInviteFriend={async (serverId, friendId) => {
+          await apiRequest(`/api/servers/${serverId}/invite-friend`, {
+            method: 'POST',
+            body: JSON.stringify({ friendId }),
+          });
+          notify('Friend invited to server.');
+        }}
+      />
+
+      <BoostModal
+        server={boostServer}
+        user={user}
+        onClose={() => setBoostServerId(null)}
+        onBoost={async (serverId, useSparks) => {
+          const res = await apiRequest<{ server: ServerItem; user: PublicUser }>(
+            `/api/servers/${serverId}/boost`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ useSparks }),
+            }
+          );
+          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+          setUser(res.user);
+          notify(`Boosted ${res.server.name}!`);
+        }}
+        onOpenFlare={() => setNav({ kind: 'player' })}
+      />
+
+      <BotDashboardModal
+        server={
+          directBotDash
+            ? servers.find((s) => s.id === directBotDash.serverId) ?? null
+            : null
+        }
+        bot={
+          directBotDash
+            ? botCatalog.find((b) => b.id === directBotDash.botId) ?? null
+            : null
+        }
+        canEdit={Boolean(
+          directBotDash &&
+            servers.some(
+              (s) =>
+                s.id === directBotDash.serverId &&
+                (s.ownerId === user.id || user.isOwner)
+            )
+        )}
+        onClose={() => setDirectBotDash(null)}
+        onSaved={(updated) => {
+          setServers((prev) =>
+            prev.map((s) => (s.id === updated.id ? updated : s))
+          );
+        }}
+        onNotify={notify}
+      />
+
+      <ServerSettingsModal
+        server={settingsServer}
+        canEdit={Boolean(settingsServer && (settingsServer.ownerId === user.id || user.isOwner))}
+        onClose={() => setSettingsServerId(null)}
+        onUpdate={async (serverId, payload) => {
+          const res = await apiRequest<{ server: ServerItem }>(`/api/servers/${serverId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          });
+          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+          notify('Server updated.');
+        }}
+        onServerReplaced={(updated) => {
+          setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        }}
+        onNotify={notify}
+        onCreateChannel={async (serverId, name, type, topic) => {
+          const res = await apiRequest<{ server: ServerItem }>(
+            `/api/servers/${serverId}/channels`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ name, type, topic }),
+            }
+          );
+          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+          notify(`Created channel ${name}.`);
+        }}
+        onDeleteChannel={async (serverId, channelId) => {
+          const res = await apiRequest<{ server: ServerItem }>(
+            `/api/servers/${serverId}/channels/${channelId}`,
+            { method: 'DELETE' }
+          );
+          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+          if (nav.kind === 'server' && nav.serverId === serverId && nav.channelId === channelId) {
+            setNav({ kind: 'server', serverId, channelId: res.server.channels[0].id });
+          }
+          notify('Channel removed.');
+        }}
+        onDeleteServer={async (serverId) => {
+          await apiRequest(`/api/servers/${serverId}`, { method: 'DELETE' });
+          setServers((prev) => prev.filter((s) => s.id !== serverId));
+          setNav({ kind: 'friends' });
+          notify('Server deleted.');
+        }}
+        onLeaveServer={async (serverId) => {
+          await apiRequest(`/api/servers/${serverId}/leave`, { method: 'POST' });
+          setServers((prev) => prev.filter((s) => s.id !== serverId));
+          setNav({ kind: 'friends' });
+          notify('Left server.');
+        }}
+      />
+
+      {/* Incoming DM Call Banner */}
+      {incomingCall && (
+        <IncomingCallBanner
+          incoming={incomingCall}
+          onAccept={handleAcceptIncomingCall}
+          onDecline={handleDeclineIncomingCall}
+        />
+      )}
+
+      {/* Screenshot Preview Modal */}
+      <ScreenshotModal
+        imageUrl={screenshot?.imageUrl ?? null}
+        sourceLabel={screenshot?.sourceLabel ?? 'StrikeChat'}
+        canSendToChat={nav.kind === 'server' || nav.kind === 'dm'}
+        onClose={() => setScreenshot(null)}
+        onSendToChat={async (caption, imageUrl) => {
+          await handleSendMessage(caption, null, imageUrl);
+          notify('Screenshot sent to chat.');
+        }}
+      />
+
+      {/* Toast Feedback */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded-lg text-xs font-semibold shadow-xl border anim-strike-enter ${
+            toast.tone === 'err'
+              ? 'bg-red-950/95 border-red-500/40 text-red-200'
+              : 'bg-[#16161C]/95 border-[#FF6A00]/50 text-white'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

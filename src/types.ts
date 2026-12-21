@@ -1,0 +1,320 @@
+export type UserStatus = 'online' | 'idle' | 'dnd' | 'invisible';
+
+export interface PublicUser {
+  id: string;
+  email?: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  banner: string;
+  bio: string;
+  pronouns: string;
+  customStatus: string;
+  phone?: string;
+  preferences?: UserPreferences;
+  currentActivity?: GameActivity | null;
+  gamePlaySeconds?: Record<string, number>;
+  status: UserStatus;
+  isOnline: boolean;
+  isOwner: boolean;
+  isPlayer: boolean;
+  playerSince?: string;
+  sparks: number;
+  boostTokens: number;
+  inventory: string[];
+  equippedFrame: string | null;
+  equippedBannerItem: string | null;
+  equippedNameEffect: string | null;
+  equippedBadge: string | null;
+  claimedQuests: Record<string, string>;
+  createdAt: string;
+  stats: {
+    messagesSent: number;
+    friendsAdded: number;
+    serversJoined: number;
+    profileUpdated: boolean;
+  };
+}
+
+export interface GameActivity {
+  name: string;
+  startedAt: string;
+}
+
+export interface UserPreferences {
+  dmFromServerMembers: boolean;
+  filterMessageRequests: boolean;
+  allowFriendRequests: boolean;
+  desktopNotifications: boolean;
+  soundEffects: boolean;
+  showActivityStatus: boolean;
+  analyticsOptOut: boolean;
+}
+
+export interface ActiveSessionInfo {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastActiveAt: string;
+  isCurrent: boolean;
+}
+
+export interface Channel {
+  id: string;
+  serverId: string;
+  name: string;
+  topic: string;
+  type: 'text' | 'voice';
+  createdAt: string;
+}
+
+export interface ServerRule {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface BotPermissionDef {
+  key: string;
+  label: string;
+  description: string;
+  locked?: boolean;
+  defaultEnabled: boolean;
+}
+
+export interface BotCommandDef {
+  name: string;
+  usage: string;
+  description: string;
+  adminOnly?: boolean;
+}
+
+export interface BotSettingsMap {
+  autoModEnabled?: boolean;
+  antiLinks?: boolean;
+  strictDelete?: boolean;
+  blockedWords?: string;
+  slowmodeSeconds?: number;
+  welcomeMessage?: string;
+  xpPerMessage?: number;
+  djVolume?: number;
+  djOnly?: boolean;
+  giveawayDurationMins?: number;
+  giveawayMaxEntrants?: number;
+  ticketPrefix?: string;
+  ticketPanelText?: string;
+  dailyBonus?: number;
+  cooldownSeconds?: number;
+}
+
+export interface BotConfig {
+  enabled: boolean;
+  logChannelId: string;
+  prefix: string;
+  commandAccess: 'everyone' | 'owner';
+  permissions: Record<string, boolean>;
+  settings: BotSettingsMap;
+  updatedAt: string;
+}
+
+export interface BotCatalogItem {
+  id: string;
+  name: string;
+  category: 'Moderation' | 'Music' | 'Leveling' | 'Fun & Games' | 'Utility' | 'Giveaways';
+  description: string;
+  color: string;
+  prefix: string;
+  permissions: BotPermissionDef[];
+  commands: BotCommandDef[];
+  defaultSettings: BotSettingsMap;
+}
+
+export interface ServerWebhook {
+  id: string;
+  serverId: string;
+  channelId: string;
+  name: string;
+  secret?: string;
+  url?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface ServerItem {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  iconColor: string;
+  banner?: string;
+  ownerId: string;
+  inviteCode: string;
+  boostCount: number;
+  memberIds: string[];
+  channels: Channel[];
+  rules?: ServerRule[];
+  bots?: string[];
+  botConfigs?: Record<string, BotConfig>;
+  botStats?: Record<string, { xp: number; level: number; warns: number; invites: number }>;
+  isOfficial?: boolean;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  user: PublicUser;
+  serverMessages: number;
+  totalMessages: number;
+  sparks: number;
+  activityScore: number;
+}
+
+export interface SquadItem {
+  id: string;
+  serverId?: string | null;
+  serverName?: string | null;
+  voiceChannelId?: string | null;
+  voiceChannelName?: string | null;
+  creatorId: string;
+  game: string;
+  rank: string;
+  region: string;
+  maxSize: number;
+  memberIds: string[];
+  pendingMemberIds?: string[];
+  note: string;
+  status: 'open' | 'full';
+  createdAt: string;
+}
+
+export interface MessageReaction {
+  emoji: string;
+  userIds: string[];
+}
+
+export interface MessageBotMeta {
+  botId: string;
+  name: string;
+  color: string;
+  command?: string;
+}
+
+export interface MessageItem {
+  id: string;
+  targetType: 'channel' | 'dm';
+  targetId: string; // channelId or dmThreadId
+  authorId: string;
+  content: string;
+  gifId?: string | null;
+  imageUrl?: string | null;
+  botMeta?: MessageBotMeta | null;
+  reactions: MessageReaction[];
+  editedAt?: string;
+  createdAt: string;
+}
+
+export interface DmThread {
+  id: string;
+  participantIds: string[];
+  lastMessageAt: string;
+  createdAt: string;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
+}
+
+export type ShopCategory = 'frame' | 'banner' | 'name_effect' | 'badge' | 'boost';
+export type ShopRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
+export interface ShopItem {
+  id: string;
+  name: string;
+  description: string;
+  category: ShopCategory;
+  priceSparks: number;
+  rarity: ShopRarity;
+  visualKey: string;
+  imageUrl?: string;
+  playerOnly?: boolean;
+  createdAt: string;
+}
+
+export type QuestActionType =
+  | 'daily_checkin'
+  | 'send_message'
+  | 'join_server'
+  | 'update_profile'
+  | 'add_friend'
+  | 'play_game'
+  | 'custom';
+
+export interface QuestItem {
+  id: string;
+  title: string;
+  description: string;
+  rewardSparks: number;
+  actionType: QuestActionType;
+  targetCount: number;
+  targetGame?: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export type GiveawayPrizeType = 'sparks' | 'item' | 'player';
+
+export interface GiveawayItem {
+  id: string;
+  title: string;
+  description: string;
+  prizeType: GiveawayPrizeType;
+  prizeAmount: number;
+  prizeItemId?: string | null;
+  endsAt: string;
+  entrantIds: string[];
+  winnerId?: string | null;
+  winnerName?: string | null;
+  status: 'active' | 'ended';
+  createdAt: string;
+}
+
+export interface AppBootstrapPayload {
+  user: PublicUser;
+  users: PublicUser[];
+  servers: ServerItem[];
+  dmThreads: DmThread[];
+  friendRequests: FriendRequest[];
+  shopItems: ShopItem[];
+  quests: QuestItem[];
+  giveaways: GiveawayItem[];
+  voicePresence: Record<string, string[]>;
+  ownerPasscodeConfigured: boolean;
+}
+
+export interface ContactInquiry {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  createdAt: string;
+}
+
+export type ActiveNavView =
+  | { kind: 'friends' }
+  | { kind: 'squads'; serverId?: string }
+  | { kind: 'dm'; threadId: string }
+  | { kind: 'server'; serverId: string; channelId: string }
+  | { kind: 'leaderboard'; serverId: string }
+  | { kind: 'shop' }
+  | { kind: 'quests' }
+  | { kind: 'player' }
+  | { kind: 'owner' }
+  | { kind: 'contact' }
+  | { kind: 'pricing' }
+  | { kind: 'terms' }
+  | { kind: 'privacy' };

@@ -1,0 +1,6 @@
+{
+  "name": "Strike",
+  "description": "Real-time community chat platform with servers, direct messages, customizable profiles, Sparks shop, quests, giveaways, Flare membership, and an owner management panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
