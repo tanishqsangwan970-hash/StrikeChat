@@ -51,6 +51,12 @@ import type {
 } from '../types';
 import { clampShopPrice, SHOP_SPARKS_PRICE_OVERRIDES } from './assets';
 import { BOT_CATALOG, buildDefaultBotConfig } from './bots';
+import {
+  appendAudit,
+  executeSlashCommand,
+  getSignaturePanelKind,
+  publishBotPanelToChannel,
+} from './botEngine';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 
 const OWNER_EMAILS = new Set([
@@ -391,7 +397,7 @@ async function seedDatabaseIfEmpty(uid: string): Promise<void> {
     { id: 'item_banner_carbon', name: 'Carbon Grid', description: 'Precision matte-black architectural grid with warm orange horizon fade.', category: 'banner', priceSparks: 129, rarity: 'common', visualKey: 'carbon_grid' },
     { id: 'item_name_molten', name: 'Molten Gradient', description: 'Sweeping amber-to-white gradient text for your messages and profile.', category: 'name_effect', priceSparks: 279, rarity: 'epic', visualKey: 'molten_gradient' },
     { id: 'item_badge_dayone', name: 'Day One Striker', description: 'Profile title recognizing early members of Strike.', category: 'badge', priceSparks: 99, rarity: 'common', visualKey: 'Day One' },
-    { id: 'item_boost_pack', name: 'Server Boost Token', description: 'Adds 1 permanent boost to any Strike server you pick.', category: 'boost', priceSparks: 299, rarity: 'rare', visualKey: 'boost_token' },
+    { id: 'item_boost_pack', name: 'Server Boost Token', description: 'Adds 1 permanent boost to any Strike server you pick.', category: 'boost', priceSparks: 0, rarity: 'rare', visualKey: 'boost_token' },
   ];
   for (const item of starterShopItems) {
     batch.set(doc(db, 'shopItems', item.id), { ...item, imageUrl: item.imageUrl || '', playerOnly: false, createdAt: now });
@@ -1535,54 +1541,33 @@ export async function saveBotConfig(
 ): Promise<{ server: ServerItem; deployedChannelName: string | null }> {
   const bot = BOT_CATALOG.find((b) => b.id === botId);
   if (!bot) throw new Error('Bot not found.');
-  const nextConfigs = { ...(server.botConfigs || {}), [botId]: { ...config, updatedAt: new Date().toISOString() } };
+  const audited = appendAudit(
+    config,
+    deployPanel ? 'Saved & Deployed Panel' : 'Saved Settings',
+    user.displayName,
+    deployPanel ? `Deployed ${bot.name} panel to channel` : `Updated ${bot.name} dashboard settings`
+  );
+  const nextConfigs = { ...(server.botConfigs || {}), [botId]: audited };
   await updateDoc(doc(db, 'servers', server.id), { botConfigs: nextConfigs, updatedAt: serverTimestamp() });
+  const updatedServer = { ...server, botConfigs: nextConfigs };
   let deployedChannelName: string | null = null;
   if (deployPanel && config.logChannelId) {
-    const ch = server.channels.find((c) => c.id === config.logChannelId);
+    const ch = server.channels.find((c) => c.id === config.logChannelId && c.type === 'text');
     if (ch) {
       deployedChannelName = ch.name;
-      await postBotMessage(user.id, server.id, ch.id, bot, `${bot.name} is now live in #${ch.name}! Run /${bot.commands[0]?.name || 'stats'} anytime.`);
+      await publishBotPanelToChannel(user, updatedServer, bot.id, ch.id, getSignaturePanelKind(bot));
     }
   }
-  return { server: { ...server, botConfigs: nextConfigs }, deployedChannelName };
-}
-
-async function postBotMessage(
-  authorUid: string,
-  serverId: string,
-  channelId: string,
-  bot: (typeof BOT_CATALOG)[number],
-  content: string,
-  command?: string
-): Promise<MessageItem> {
-  const msgId = makeId('msg');
-  const colPath = `servers/${serverId}/messages`;
-  const botMeta = { botId: bot.id, name: bot.name, color: bot.color, ...(command ? { command } : {}) };
-  await setDoc(doc(db, colPath, msgId), {
-    id: msgId,
-    targetType: 'channel',
-    targetId: channelId,
-    serverId,
-    authorId: authorUid,
-    content,
-    gifId: null,
-    imageUrl: null,
-    botMeta,
-    reactions: [],
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  return { id: msgId, targetType: 'channel', targetId: channelId, authorId: authorUid, content, botMeta, reactions: [], createdAt: new Date().toISOString() };
+  return { server: updatedServer, deployedChannelName };
 }
 
 export async function postBotTestCard(user: PublicUser, server: ServerItem, botId: string): Promise<string> {
   const bot = BOT_CATALOG.find((b) => b.id === botId);
   if (!bot) throw new Error('Bot not found.');
   const chId = server.botConfigs?.[botId]?.logChannelId || server.channels.find((c) => c.type === 'text')?.id;
-  const ch = server.channels.find((c) => c.id === chId);
+  const ch = server.channels.find((c) => c.id === chId && c.type === 'text');
   if (!ch) throw new Error('No text channel available.');
-  await postBotMessage(user.id, server.id, ch.id, bot, `${bot.name} status check: online and connected to StrikeChat cloud!`);
+  await publishBotPanelToChannel(user, server, bot.id, ch.id, 'status');
   return ch.name;
 }
 
@@ -1590,31 +1575,14 @@ export async function runSlashCommand(
   user: PublicUser,
   server: ServerItem,
   channelId: string,
-  rawInput: string
-): Promise<{ message?: MessageItem; openBotDashboard?: { serverId: string; botId: string | null } }> {
-  const trimmed = rawInput.trim().replace(/^\//, '');
-  const [cmdRaw, ...restParts] = trimmed.split(/\s+/);
-  const cmd = (cmdRaw || '').toLowerCase();
-  const arg = restParts.join(' ');
-  if (cmd === 'dashboard') {
-    const match = BOT_CATALOG.find((b) => b.name.toLowerCase().includes(arg.toLowerCase()));
-    return { openBotDashboard: { serverId: server.id, botId: match?.id || null } };
-  }
-  const bot =
-    BOT_CATALOG.find((b) => b.commands.some((c) => c.name === cmd)) || BOT_CATALOG[0];
-  let reply = `/${cmd} executed by ${user.displayName}.`;
-  if (cmd === 'roll') {
-    const max = Math.max(2, Math.min(10000, Number(arg) || 100));
-    reply = `🎲 ${user.displayName} rolled **${Math.floor(Math.random() * max) + 1}** (1–${max}).`;
-  } else if (cmd === 'coinflip') {
-    reply = `🪙 ${user.displayName} flipped **${Math.random() > 0.5 ? 'Heads' : 'Tails'}**!`;
-  } else if (cmd === 'stats') {
-    reply = `📊 **${server.name}** — ${server.memberIds.length} members · ${server.channels.length} channels · ${server.boostCount} boosts.`;
-  } else if (cmd === 'poll') {
-    reply = `📊 **Poll by ${user.displayName}:** ${arg || 'Yes or No?'} (React 👍 / 👎)`;
-  }
-  const message = await postBotMessage(user.id, server.id, channelId, bot, reply, cmd);
-  return { message };
+  rawInput: string,
+  usersMap?: Record<string, PublicUser>
+): Promise<{
+  message?: MessageItem;
+  openBotDashboard?: { serverId: string; botId: string | null };
+  updatedServer?: ServerItem;
+}> {
+  return executeSlashCommand(user, server, channelId, rawInput, usersMap);
 }
 
 export async function listWebhooks(serverId: string): Promise<ServerWebhook[]> {

@@ -70,7 +70,6 @@ export const SHOP_SPARKS_PRICE_OVERRIDES: Record<string, number> = {
   item_banner_magma: 229,
   item_banner_prism: 249,
   item_name_molten: 279,
-  item_boost_pack: 299,
   item_frame_ember: 349,
   item_frame_whiteout: 499,
 };
@@ -185,6 +184,17 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     rarity: 'epic',
     visualKey: 'ink_steel',
     imageUrl: shopInkSteel,
+  },
+  {
+    id: 'item_boost_pack',
+    name: 'Server Boost Token',
+    description: 'Adds 1 permanent boost to any Strike server you pick.',
+    category: 'boost',
+    priceSparks: 0,
+    priceInr: 49,
+    comingSoon: true,
+    rarity: 'rare',
+    visualKey: 'boost_token',
   },
 ];
 

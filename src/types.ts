@@ -92,20 +92,92 @@ export interface BotCommandDef {
   adminOnly?: boolean;
 }
 
+export interface BotEmbedField {
+  name: string;
+  value: string;
+  inline?: boolean;
+}
+
+export interface BotCustomCommand {
+  id: string;
+  trigger: string;
+  response: string;
+  matchType: 'exact' | 'contains' | 'slash';
+  enabled: boolean;
+}
+
+export interface BotReactionRoleOption {
+  id: string;
+  emoji: string;
+  label: string;
+  roleColor: string;
+}
+
+export interface BotTicketOption {
+  id: string;
+  emoji: string;
+  label: string;
+  description: string;
+}
+
+export interface BotMusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  duration: string;
+  requestedBy: string;
+}
+
+export interface BotAuditEntry {
+  id: string;
+  action: string;
+  actor: string;
+  detail: string;
+  createdAt: string;
+}
+
 export interface BotSettingsMap {
   autoModEnabled?: boolean;
   antiLinks?: boolean;
+  antiSpam?: boolean;
   strictDelete?: boolean;
   blockedWords?: string;
   slowmodeSeconds?: number;
+  maxCapsPercent?: number;
+  welcomeEnabled?: boolean;
   welcomeMessage?: string;
+  welcomeTitle?: string;
+  welcomeColor?: string;
+  goodbyeEnabled?: boolean;
+  goodbyeMessage?: string;
+  levelUpAnnouncements?: boolean;
   xpPerMessage?: number;
   djVolume?: number;
   djOnly?: boolean;
+  musicPlaying?: boolean;
+  musicQueue?: BotMusicTrack[];
   giveawayDurationMins?: number;
   giveawayMaxEntrants?: number;
+  giveawayPrize?: string;
   ticketPrefix?: string;
+  ticketPanelTitle?: string;
   ticketPanelText?: string;
+  ticketOptions?: BotTicketOption[];
+  reactionRoleTitle?: string;
+  reactionRoleText?: string;
+  reactionRoles?: BotReactionRoleOption[];
+  verifyTitle?: string;
+  verifyText?: string;
+  verifyButtonLabel?: string;
+  panelTitle?: string;
+  panelDescription?: string;
+  panelColor?: string;
+  panelFooter?: string;
+  panelImageUrl?: string;
+  panelButtonLabel?: string;
+  panelFields?: BotEmbedField[];
+  customCommands?: BotCustomCommand[];
+  auditLog?: BotAuditEntry[];
   dailyBonus?: number;
   cooldownSeconds?: number;
 }
@@ -120,13 +192,35 @@ export interface BotConfig {
   updatedAt: string;
 }
 
+export type BotDashboardModule =
+  | 'overview'
+  | 'panel_builder'
+  | 'welcome'
+  | 'automod'
+  | 'leveling'
+  | 'reaction_roles'
+  | 'tickets'
+  | 'music'
+  | 'giveaways'
+  | 'verification'
+  | 'custom_commands'
+  | 'permissions'
+  | 'commands'
+  | 'audit_log';
+
 export interface BotCatalogItem {
   id: string;
+  slug: string;
   name: string;
+  tag: string;
   category: 'Moderation' | 'Music' | 'Leveling' | 'Fun & Games' | 'Utility' | 'Giveaways';
   description: string;
+  websiteLabel: string;
   color: string;
   prefix: string;
+  statusText: string;
+  verified: boolean;
+  modules: BotDashboardModule[];
   permissions: BotPermissionDef[];
   commands: BotCommandDef[];
   defaultSettings: BotSettingsMap;
@@ -231,11 +325,37 @@ export interface MessageReaction {
   userIds: string[];
 }
 
+export interface MessageBotEmbed {
+  title?: string;
+  description?: string;
+  color?: string;
+  footer?: string;
+  imageUrl?: string;
+  fields?: BotEmbedField[];
+}
+
+export interface MessageBotPanel {
+  kind: 'ticket' | 'reaction_roles' | 'verify' | 'poll' | 'giveaway' | 'music' | 'welcome' | 'level_up' | 'custom_embed' | 'automod_alert' | 'status';
+  title?: string;
+  buttonLabel?: string;
+  ticketOptions?: BotTicketOption[];
+  reactionRoles?: BotReactionRoleOption[];
+  pollOptions?: string[];
+  giveawayPrize?: string;
+  giveawayEndsAt?: string;
+  giveawayStatus?: 'active' | 'ended';
+  giveawayWinner?: string;
+  track?: BotMusicTrack;
+}
+
 export interface MessageBotMeta {
   botId: string;
   name: string;
   color: string;
   command?: string;
+  verified?: boolean;
+  embed?: MessageBotEmbed;
+  panel?: MessageBotPanel;
 }
 
 export interface MessageAttachment {

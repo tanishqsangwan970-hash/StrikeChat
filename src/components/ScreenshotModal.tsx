@@ -24,10 +24,19 @@ export async function captureScreenFrame(videoEl?: HTMLVideoElement | null): Pro
     throw new Error('Screen capture is not supported in this browser.');
   }
 
-  const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: true,
-    audio: false,
-  });
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: false,
+    });
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    if (name === 'NotAllowedError') {
+      throw new Error('Screen capture was cancelled or blocked by browser permissions.');
+    }
+    throw new Error('Could not start screen capture. Try sharing a window or tab.');
+  }
 
   try {
     const tempVideo = document.createElement('video');

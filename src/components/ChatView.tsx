@@ -47,7 +47,12 @@ import { ChannelIcon } from './ChannelIcon';
 import { EmojiPicker } from './EmojiPicker';
 import { BannerSurface, StrikeAvatar, StrikeGifCard, StrikeName } from './StrikeLogo';
 import { GameActivityCard, GameActivityInline } from './GameActivityBadge';
-import { DmCallStage, type ActiveCallState } from './DmCallStage';
+import {
+  DmCallStage,
+  DmIncomingCallBar,
+  type ActiveCallState,
+  type IncomingCallState,
+} from './DmCallStage';
 import {
   recordFrequentCommand,
   SlashCommandMenu,
@@ -137,9 +142,12 @@ export function ChatView({
   onOpenServerSettings,
   onStartDm,
   activeCall,
+  incomingCall,
   localStream,
   remoteStream,
   onStartCall,
+  onAcceptIncomingCall,
+  onDeclineIncomingCall,
   onToggleCallMute,
   onToggleCallCamera,
   onToggleCallScreenShare,
@@ -148,6 +156,8 @@ export function ChatView({
   botCatalog = [],
   onRunSlashCommand,
   onOpenGiveaways,
+  onOpenBotProfile,
+  onDrawGiveawayWinner,
 }: {
   currentUser: PublicUser;
   users: PublicUser[];
@@ -174,9 +184,12 @@ export function ChatView({
   onOpenServerSettings?: () => void;
   onStartDm: (userId: string) => Promise<void>;
   activeCall?: ActiveCallState | null;
+  incomingCall?: IncomingCallState | null;
   localStream?: MediaStream | null;
   remoteStream?: MediaStream | null;
   onStartCall?: (threadId: string, partnerId: string, callType: 'voice' | 'video') => void;
+  onAcceptIncomingCall?: (callType: 'voice' | 'video') => void;
+  onDeclineIncomingCall?: () => void;
   onToggleCallMute?: () => void;
   onToggleCallCamera?: () => void;
   onToggleCallScreenShare?: () => void;
@@ -185,6 +198,8 @@ export function ChatView({
   botCatalog?: BotCatalogItem[];
   onRunSlashCommand?: (input: string) => Promise<void>;
   onOpenGiveaways?: () => void;
+  onOpenBotProfile?: (botId: string) => void;
+  onDrawGiveawayWinner?: (msg: MessageItem) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -831,6 +846,21 @@ export function ChatView({
           </div>
         )}
 
+        {/* Incoming DM Call Inline Bar */}
+        {targetType === 'dm' &&
+          dmThread &&
+          incomingCall &&
+          incomingCall.threadId === dmThread.id &&
+          !activeCall &&
+          onAcceptIncomingCall &&
+          onDeclineIncomingCall && (
+            <DmIncomingCallBar
+              incoming={incomingCall}
+              onAccept={onAcceptIncomingCall}
+              onDecline={onDeclineIncomingCall}
+            />
+          )}
+
         {/* Active DM Voice / Video Call Stage */}
         {targetType === 'dm' &&
           dmThread &&
@@ -964,12 +994,15 @@ export function ChatView({
                   )}
                   <div className="flex items-start gap-3.5 w-full min-w-0">
                     {botMeta ? (
-                      <div
+                      <button
+                        type="button"
+                        onClick={() => onOpenBotProfile?.(botMeta.botId)}
+                        title={`View ${botMeta.name} profile & dashboard link`}
                         style={{ backgroundColor: botMeta.color }}
-                        className="w-10 h-10 rounded-full flex items-center justify-center font-display font-bold text-white text-sm shrink-0 shadow-md"
+                        className="w-10 h-10 rounded-full flex items-center justify-center font-display font-bold text-white text-sm shrink-0 shadow-md hover:ring-2 hover:ring-[#FF6A00] transition-all cursor-pointer"
                       >
                         {botMeta.name.charAt(0)}
-                      </div>
+                      </button>
                     ) : (
                       <StrikeAvatar user={author} shopItems={shopItems} size="md" />
                     )}
@@ -977,12 +1010,21 @@ export function ChatView({
                       <div className="flex items-center gap-2 flex-wrap">
                       {botMeta ? (
                         <>
-                          <span className="font-display font-bold text-sm text-white">
+                          <button
+                            type="button"
+                            onClick={() => onOpenBotProfile?.(botMeta.botId)}
+                            title={`Open ${botMeta.name} profile & dashboard link`}
+                            className="font-display font-bold text-sm text-white hover:underline cursor-pointer"
+                          >
                             {botMeta.name}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[#FF6A00] text-[9px] font-bold uppercase tracking-wider text-white leading-none">
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenBotProfile?.(botMeta.botId)}
+                            className="px-1.5 py-0.5 rounded bg-[#FF6A00] hover:bg-[#e55f00] text-[9px] font-bold uppercase tracking-wider text-white leading-none cursor-pointer"
+                          >
                             APP
-                          </span>
+                          </button>
                           {botMeta.command && (
                             <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-white/[0.07] text-[#FF9D52]">
                               {botMeta.command}
@@ -1119,7 +1161,219 @@ export function ChatView({
                             </div>
                           </div>
                         )}
-                        {botMeta && botMeta.botId === 'bot_tickettool' && botMeta.command === 'auto-panel' && onRunSlashCommand && (
+                        {botMeta?.embed && (
+                          <div
+                            style={{ borderLeftColor: botMeta.embed.color || botMeta.color || '#FF6A00' }}
+                            className="mt-2 max-w-xl rounded-lg bg-[#121218] border border-white/[0.08] border-l-4 p-3.5 space-y-2 shadow-sm"
+                          >
+                            {botMeta.embed.title && (
+                              <div className="text-sm font-display font-bold text-white leading-snug">
+                                {botMeta.embed.title}
+                              </div>
+                            )}
+                            {botMeta.embed.description && (
+                              <div className="text-[13px] text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                                {renderRichContent(botMeta.embed.description)}
+                              </div>
+                            )}
+                            {botMeta.embed.fields && botMeta.embed.fields.length > 0 && (
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                                {botMeta.embed.fields.map((f, idx) => (
+                                  <div key={`${f.name}_${idx}`} className={f.inline === false ? 'col-span-2 sm:col-span-3' : ''}>
+                                    <div className="text-[11px] font-bold text-zinc-200">{f.name}</div>
+                                    <div className="text-[11px] text-zinc-400 break-words">{f.value}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {botMeta.embed.imageUrl && (
+                              <img
+                                src={botMeta.embed.imageUrl}
+                                alt=""
+                                className="rounded-lg max-h-60 object-contain border border-white/10"
+                              />
+                            )}
+                            {botMeta.embed.footer && (
+                              <div className="pt-1.5 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+                                <span>{botMeta.embed.footer}</span>
+                                {onOpenBotProfile && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenBotProfile(botMeta.botId)}
+                                    className="text-[#FF9D52] hover:text-white font-semibold cursor-pointer shrink-0"
+                                  >
+                                    Dashboard ↗
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {/* Interactive Discord-style Bot Panel Buttons */}
+                        {botMeta?.panel?.kind === 'ticket' && onRunSlashCommand && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {(botMeta.panel.ticketOptions && botMeta.panel.ticketOptions.length > 0
+                              ? botMeta.panel.ticketOptions
+                              : [{ id: 'default', emoji: '🎫', label: 'Open Support Ticket', description: '' }]
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => void onRunSlashCommand(`/ticket ${opt.label}`)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0EA5E9] hover:bg-[#0284C7] text-xs font-semibold text-white cursor-pointer transition-colors"
+                              >
+                                <span>{opt.emoji}</span>
+                                <span>{opt.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {botMeta?.panel?.kind === 'reaction_roles' && botMeta.panel.reactionRoles && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {botMeta.panel.reactionRoles.map((role) => {
+                              const reaction = msg.reactions.find((r) => r.emoji === role.emoji);
+                              const count = reaction?.userIds.length || 0;
+                              const active = Boolean(reaction?.userIds.includes(currentUser.id));
+                              return (
+                                <button
+                                  key={role.id}
+                                  type="button"
+                                  onClick={() => void onToggleReaction(msg.id, role.emoji)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#FF6A00]/20 border-[#FF6A00] text-white'
+                                      : 'bg-[#181820] border-white/10 text-zinc-200 hover:border-white/25'
+                                  }`}
+                                >
+                                  <span>{role.emoji}</span>
+                                  <span>{role.label}</span>
+                                  <span className="font-mono-tabular text-[11px] opacity-80">{count}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {botMeta?.panel?.kind === 'verify' && (() => {
+                          const rx = msg.reactions.find((r) => r.emoji === '✅');
+                          const count = rx?.userIds.length || 0;
+                          const verified = Boolean(rx?.userIds.includes(currentUser.id));
+                          return (
+                            <div className="mt-2 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void onToggleReaction(msg.id, '✅')}
+                                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                                  verified
+                                    ? 'bg-emerald-600/30 border border-emerald-500 text-emerald-200'
+                                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                }`}
+                              >
+                                <span>{verified ? '✅ Verified' : botMeta.panel?.buttonLabel || '✅ Verify Me'}</span>
+                                <span className="font-mono-tabular opacity-85">({count})</span>
+                              </button>
+                            </div>
+                          );
+                        })()}
+                        {botMeta?.panel?.kind === 'poll' && (() => {
+                          const yesCount = msg.reactions.find((r) => r.emoji === '👍')?.userIds.length || 0;
+                          const noCount = msg.reactions.find((r) => r.emoji === '👎')?.userIds.length || 0;
+                          const total = Math.max(1, yesCount + noCount);
+                          const yesPct = yesCount + noCount > 0 ? Math.round((yesCount / total) * 100) : 0;
+                          const noPct = yesCount + noCount > 0 ? Math.round((noCount / total) * 100) : 0;
+                          const votedYes = Boolean(msg.reactions.find((r) => r.emoji === '👍')?.userIds.includes(currentUser.id));
+                          const votedNo = Boolean(msg.reactions.find((r) => r.emoji === '👎')?.userIds.includes(currentUser.id));
+                          return (
+                            <div className="mt-2 max-w-md space-y-2">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void onToggleReaction(msg.id, '👍')}
+                                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold border cursor-pointer flex items-center justify-between ${
+                                    votedYes ? 'bg-emerald-500/20 border-emerald-500 text-white' : 'bg-[#181820] border-white/10 text-zinc-200 hover:border-white/25'
+                                  }`}
+                                >
+                                  <span>👍 Yes</span>
+                                  <span className="font-mono-tabular">{yesCount} ({yesPct}%)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void onToggleReaction(msg.id, '👎')}
+                                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold border cursor-pointer flex items-center justify-between ${
+                                    votedNo ? 'bg-red-500/20 border-red-500 text-white' : 'bg-[#181820] border-white/10 text-zinc-200 hover:border-white/25'
+                                  }`}
+                                >
+                                  <span>👎 No</span>
+                                  <span className="font-mono-tabular">{noCount} ({noPct}%)</span>
+                                </button>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden flex">
+                                <div className="bg-emerald-500 h-full transition-all" style={{ width: `${yesPct}%` }} />
+                                <div className="bg-red-500 h-full transition-all" style={{ width: `${noPct}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })()}
+                        {botMeta?.panel?.kind === 'giveaway' && (() => {
+                          const rx = msg.reactions.find((r) => r.emoji === '🎉');
+                          const count = rx?.userIds.length || 0;
+                          const entered = Boolean(rx?.userIds.includes(currentUser.id));
+                          const canDraw = Boolean(server && (server.ownerId === currentUser.id || currentUser.isOwner));
+                          return (
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void onToggleReaction(msg.id, '🎉')}
+                                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                                  entered
+                                    ? 'bg-[#FF6A00]/25 border border-[#FF6A00] text-white'
+                                    : 'bg-[#EF4444] hover:bg-[#DC2626] text-white'
+                                }`}
+                              >
+                                <span>{entered ? '🎉 Entered!' : '🎉 Enter Giveaway'}</span>
+                                <span className="font-mono-tabular opacity-90">({count})</span>
+                              </button>
+                              {canDraw && onDrawGiveawayWinner && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDrawGiveawayWinner(msg)}
+                                  className="px-3 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-zinc-200 cursor-pointer"
+                                >
+                                  Draw Winner
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        {botMeta?.panel?.kind === 'music' && onRunSlashCommand && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void onRunSlashCommand('/queue')}
+                              className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-zinc-200 cursor-pointer"
+                            >
+                              📜 Queue
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onRunSlashCommand('/skip')}
+                              className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-zinc-200 cursor-pointer"
+                            >
+                              ⏭️ Skip
+                            </button>
+                          </div>
+                        )}
+                        {botMeta?.panel?.kind === 'custom_embed' && botMeta.panel.buttonLabel && onOpenBotProfile && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenBotProfile(botMeta.botId)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] text-xs font-semibold text-white cursor-pointer"
+                            >
+                              <span>{botMeta.panel.buttonLabel}</span>
+                            </button>
+                          </div>
+                        )}
+                        {botMeta && !botMeta.panel && botMeta.botId === 'bot_tickettool' && botMeta.command === 'auto-panel' && onRunSlashCommand && (
                           <div className="mt-2.5">
                             <button
                               type="button"
@@ -1130,7 +1384,7 @@ export function ChatView({
                             </button>
                           </div>
                         )}
-                        {botMeta && botMeta.botId === 'bot_giveawaybot' && (botMeta.command === 'auto-panel' || botMeta.command === 'auto-giveaway') && onOpenGiveaways && (
+                        {botMeta && !botMeta.panel && botMeta.botId === 'bot_giveawaybot' && (botMeta.command === 'auto-panel' || botMeta.command === 'auto-giveaway') && onOpenGiveaways && (
                           <div className="mt-2.5">
                             <button
                               type="button"
@@ -1955,6 +2209,60 @@ export function ChatView({
                   );
                 })}
               </div>
+
+              {/* Installed Server Bots — Discord style clickable list */}
+              {server && (server.bots || []).length > 0 && (() => {
+                const installedBots = botCatalog.filter((b) => (server.bots || []).includes(b.id));
+                if (installedBots.length === 0) return null;
+                return (
+                  <div className="mt-5 pt-4 border-t border-white/[0.07]">
+                    <div className="text-[11px] font-semibold text-zinc-400 mb-2 flex items-center justify-between">
+                      <span>Bots · {installedBots.length}</span>
+                      <span className="text-[10px] text-zinc-500">Click for Dashboard</span>
+                    </div>
+                    <div className="space-y-1">
+                      {installedBots.map((bot) => {
+                        const enabled = server.botConfigs?.[bot.id]?.enabled !== false;
+                        return (
+                          <button
+                            key={bot.id}
+                            type="button"
+                            onClick={() => onOpenBotProfile?.(bot.id)}
+                            className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left hover:bg-white/[0.06] transition-colors cursor-pointer group"
+                          >
+                            <div className="relative shrink-0">
+                              <div
+                                style={{ backgroundColor: bot.color }}
+                                className="w-8 h-8 rounded-full flex items-center justify-center font-display font-bold text-white text-xs shadow-sm"
+                              >
+                                {bot.name.charAt(0)}
+                              </div>
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#0B0B0F] ${
+                                  enabled ? 'bg-emerald-500' : 'bg-zinc-500'
+                                }`}
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-xs font-semibold text-white group-hover:text-[#FF9D52] truncate transition-colors">
+                                  {bot.name}
+                                </span>
+                                <span className="px-1 py-0.5 rounded bg-[#FF6A00] text-[8px] font-bold uppercase text-white leading-none shrink-0">
+                                  APP
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                {bot.statusText}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </aside>

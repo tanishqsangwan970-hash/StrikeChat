@@ -332,6 +332,57 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidCall(data) {
+      return data.keys().hasAll([
+          'id', 'threadId', 'callerId', 'calleeId', 'callerName',
+          'participantIds', 'callType', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'threadId', 'callerId', 'calleeId', 'callerName', 'callerAvatar',
+          'participantIds', 'callType', 'status', 'offer', 'answer',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.threadId) &&
+        isValidId(data.callerId) &&
+        isValidId(data.calleeId) &&
+        data.callerId != data.calleeId &&
+        data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 64 &&
+        isOptionalString(data.get('callerAvatar', ''), 450000) &&
+        isStringList(data.participantIds, 2) &&
+        data.participantIds.size() == 2 &&
+        data.callerId in data.participantIds &&
+        data.calleeId in data.participantIds &&
+        data.callType in ['voice', 'video'] &&
+        data.status in ['ringing', 'accepted', 'declined', 'ended'] &&
+        (data.get('offer', null) == null || (
+          data.offer is map &&
+          data.offer.keys().hasAll(['type', 'sdp']) &&
+          data.offer.keys().hasOnly(['type', 'sdp']) &&
+          data.offer.type in ['offer'] &&
+          data.offer.sdp is string && data.offer.sdp.size() <= 40000
+        )) &&
+        (data.get('answer', null) == null || (
+          data.answer is map &&
+          data.answer.keys().hasAll(['type', 'sdp']) &&
+          data.answer.keys().hasOnly(['type', 'sdp']) &&
+          data.answer.type in ['answer'] &&
+          data.answer.sdp is string && data.answer.sdp.size() <= 40000
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCallCandidate(data) {
+      return data.keys().hasAll(['id', 'senderId', 'candidate', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'senderId', 'candidate', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.senderId) &&
+        data.candidate is map &&
+        data.candidate.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment']) &&
+        data.createdAt is timestamp;
+    }
+
     function canAccessServer(serverId) {
       let srv = get(/databases/$(database)/documents/servers/$(serverId)).data;
       return srv.isOfficial == true ||
@@ -783,6 +834,72 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(inquiryId);
+    }
+
+    // --- Real-Time DM Voice & Video Call Signaling ---
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) &&
+        (request.auth.uid in existing().participantIds || isAdmin());
+      allow list: if isSignedIn() &&
+        (request.auth.uid in resource.data.participantIds || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(callId) &&
+        isValidCall(incoming()) &&
+        incoming().id == callId &&
+        incoming().callerId == request.auth.uid &&
+        incoming().status == 'ringing' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/dmThreads/$(incoming().threadId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/dmThreads/$(incoming().threadId)).data.participantIds;
+      allow update: if isVerifiedUser() &&
+        isValidId(callId) &&
+        isValidCall(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().threadId == existing().threadId &&
+        incoming().callerId == existing().callerId &&
+        incoming().calleeId == existing().calleeId &&
+        incoming().participantIds == existing().participantIds &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (request.auth.uid in existing().participantIds &&
+            existing().status in ['ringing', 'accepted'] && (
+              // Caller posting/updating WebRTC offer
+              (request.auth.uid == existing().callerId &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['offer', 'updatedAt'])) ||
+              // Callee accepting call and optionally switching voice/video or posting answer
+              (request.auth.uid == existing().calleeId &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'callType', 'answer', 'updatedAt']) &&
+                incoming().status in ['accepted', 'declined', 'ended']) ||
+              // Either participant hanging up / ending call
+              (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                incoming().status in ['declined', 'ended'])
+            ))
+        );
+      allow delete: if isVerifiedUser() &&
+        isValidId(callId) &&
+        (request.auth.uid in existing().participantIds || isAdmin());
+
+      match /candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidId(callId) && isValidId(candidateId) &&
+          (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds || isAdmin());
+        allow list: if isSignedIn() &&
+          (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds || isAdmin());
+        allow create: if isVerifiedUser() &&
+          isValidId(callId) &&
+          isValidId(candidateId) &&
+          isValidCallCandidate(incoming()) &&
+          incoming().id == candidateId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds;
+        allow update: if false;
+        allow delete: if isVerifiedUser() &&
+          isValidId(callId) &&
+          isValidId(candidateId) &&
+          (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds || isAdmin());
+      }
     }
   }
 }

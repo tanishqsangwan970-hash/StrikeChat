@@ -1703,7 +1703,10 @@ export function ServerSettingsModal({
                         </div>
                       </div>
                       <p className="text-xs text-zinc-400 line-clamp-2">{bot.description}</p>
-                      <div className="flex items-center gap-2 mt-auto">
+                      <div className="text-[10px] font-mono-tabular text-[#FF9D52]/90 truncate">
+                        https://{bot.websiteLabel}
+                      </div>
+                      <div className="flex items-center gap-2 mt-auto flex-wrap">
                         {canEdit && (
                           <button
                             type="button"
@@ -1724,9 +1727,9 @@ export function ServerSettingsModal({
                                 setDashboardSetupMode(false);
                                 setDashboardBot(bot);
                               }}
-                              className="px-3 py-1.5 rounded-md bg-white/[0.08] text-xs text-white cursor-pointer"
+                              className="px-3 py-1.5 rounded-md bg-[#FF6A00]/20 hover:bg-[#FF6A00]/30 border border-[#FF6A00]/40 text-xs font-semibold text-[#FF9D52] cursor-pointer"
                             >
-                              Configure
+                              Dashboard ↗
                             </button>
                             <button
                               type="button"
@@ -1823,6 +1826,7 @@ export function ServerSettingsModal({
           server={server}
           bot={dashboardBot}
           currentUser={currentUser}
+          users={users}
           canEdit={canEdit}
           isSetupMode={dashboardSetupMode}
           onClose={() => setDashboardBot(null)}

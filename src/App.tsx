@@ -45,8 +45,33 @@ import {
 } from './components/InfoPages';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './lib/firebase';
-import { BOT_CATALOG } from './lib/bots';
+import { BOT_CATALOG, getBotById, getBotDashboardHash } from './lib/bots';
+import {
+  checkAndEnforceAutoMod,
+  drawGiveawayWinnerFromMessage,
+  runPostMessageBotHooks,
+} from './lib/botEngine';
 import { EXTENDED_SHOP_ITEMS } from './lib/assets';
+import {
+  playCallConnectedSound,
+  playCallEndedSound,
+  playScreenshotSound,
+  startIncomingRingtone,
+  startOutgoingRingback,
+  stopCallRinging,
+  unlockCallAudio,
+} from './lib/callAudio';
+import {
+  acceptCallSession,
+  createCallSession,
+  endCallSession,
+  postCallAnswer,
+  postCallOffer,
+  sendIceCandidate,
+  subscribeCallCandidates,
+  subscribeCallDoc,
+  subscribeUserCalls,
+} from './lib/callSignaling';
 import {
   boostServer,
   buyShopItem,
@@ -108,6 +133,7 @@ import {
 } from './components/Modals';
 import { ServerSettingsModal } from './components/ServerSettingsModal';
 import { BotDashboardModal } from './components/BotDashboardModal';
+import { BotProfileCard } from './components/BotProfileCard';
 import { ChannelIcon } from './components/ChannelIcon';
 import { UserSettingsModal } from './components/UserSettingsModal';
 import { LeaderboardView } from './components/LeaderboardView';
@@ -170,6 +196,7 @@ export default function App() {
   // DM Voice / Video Call + Screenshot state
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
+  const [ringMuted, setRingMuted] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [screenshot, setScreenshot] = useState<{ imageUrl: string; sourceLabel: string } | null>(
@@ -177,15 +204,30 @@ export default function App() {
   );
   const [squads, setSquads] = useState<SquadItem[]>([]);
   const [botCatalog, setBotCatalog] = useState<BotCatalogItem[]>([]);
-  const [directBotDash, setDirectBotDash] = useState<{ serverId: string; botId: string } | null>(null);
+  const [directBotDash, setDirectBotDash] = useState<{
+    serverId: string;
+    botId: string;
+    initialModule?: string;
+  } | null>(null);
+  const [botProfileModal, setBotProfileModal] = useState<{
+    serverId: string;
+    botId: string;
+  } | null>(null);
 
   const navRef = useRef(nav);
   navRef.current = nav;
-  const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<ActiveCallState | null>(null);
   activeCallRef.current = activeCall;
+  const activeCallIdRef = useRef<string | null>(null);
+  const lastIncomingCallIdRef = useRef<string | null>(null);
+  const remoteDescSetRef = useRef(false);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const seenIceIdsRef = useRef<Set<string>>(new Set());
+  const callDocUnsubRef = useRef<(() => void) | null>(null);
+  const candidatesUnsubRef = useRef<(() => void) | null>(null);
+  const connectedSoundPlayedRef = useRef(false);
 
   const notify = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ text, tone });
@@ -259,91 +301,111 @@ export default function App() {
     return unsub;
   }, [user?.id]);
 
-  // Optional WebSocket signaling channel for peer-to-peer DM calls (data sync uses Firestore onSnapshot)
+  // Deep-link support for shareable Discord-style bot dashboard links (#/dashboard/:serverId/:botSlug)
   useEffect(() => {
-    if (!user) return;
-    let ws: WebSocket | null = null;
-    let closedByCleanup = false;
-    let retryTimer: number | null = null;
-    let authRejected = false;
-
-    const connect = () => {
-      if (authRejected || closedByCleanup) return;
-      try {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-        wsRef.current = ws;
-      } catch {
-        return;
+    const syncHash = () => {
+      const hash = window.location.hash || '';
+      const match = hash.match(/^#\/dashboard\/([^/]+)\/([^/]+)/);
+      if (!match) return;
+      const srvId = decodeURIComponent(match[1]);
+      const botSlug = decodeURIComponent(match[2]);
+      const foundBot = getBotById(botSlug);
+      if (foundBot && servers.some((s) => s.id === srvId)) {
+        setDirectBotDash({ serverId: srvId, botId: foundBot.id });
       }
-
-      ws.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(event.data) as { type: string; data: unknown };
-          const { type, data } = parsed;
-
-          if (type === 'call:invite') {
-            const d = data as IncomingCallState;
-            setIncomingCall(d);
-          } else if (type === 'call:accept') {
-            const d = data as { threadId: string };
-            if (activeCallRef.current?.threadId === d.threadId) {
-              setActiveCall((prev) => (prev ? { ...prev, status: 'connecting' } : prev));
-              void createAndSendOffer(d.threadId);
-            }
-          } else if (type === 'call:decline') {
-            const d = data as { threadId: string };
-            if (activeCallRef.current?.threadId === d.threadId) {
-              cleanupCallMedia();
-              setActiveCall(null);
-              notify('Call declined.', 'err');
-            }
-          } else if (type === 'call:hangup') {
-            const d = data as { threadId: string };
-            if (activeCallRef.current?.threadId === d.threadId) {
-              cleanupCallMedia();
-              setActiveCall(null);
-              notify('Call ended.');
-            }
-            setIncomingCall((prev) => (prev?.threadId === d.threadId ? null : prev));
-          } else if (type === 'call:signal') {
-            const d = data as { threadId: string; signal?: Record<string, unknown> };
-            if (d.signal) {
-              void handleIncomingSignal(d.threadId, d.signal);
-            }
-          }
-        } catch {
-          // Ignore malformed event
-        }
-      };
-
-      ws.onclose = (event) => {
-        if (wsRef.current === ws) wsRef.current = null;
-        if (event.code === 1008 || event.code === 1006) {
-          authRejected = true;
-          return;
-        }
-        if (!closedByCleanup && !authRejected) {
-          retryTimer = window.setTimeout(connect, 5000);
-        }
-      };
     };
+    syncHash();
+    window.addEventListener('hashchange', syncHash);
+    return () => window.removeEventListener('hashchange', syncHash);
+  }, [servers]);
 
-    connect();
+  // Unlock Web Audio API on the first user gesture so ringtones can play reliably
+  useEffect(() => {
+    const unlock = () => {
+      unlockCallAudio();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
     return () => {
-      closedByCleanup = true;
-      if (retryTimer) window.clearTimeout(retryTimer);
-      ws?.close();
-      wsRef.current = null;
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Real-time Firestore incoming call listener (works from ANY view/server/DM)
+  useEffect(() => {
+    if (!user?.id) return;
+    const unsub = subscribeUserCalls(user.id, (calls) => {
+      const nowMs = Date.now();
+      const ringingForMe = calls.find(
+        (c) =>
+          c.calleeId === user.id &&
+          c.status === 'ringing' &&
+          nowMs - c.createdAtMs < 90_000 &&
+          activeCallIdRef.current !== c.id
+      );
+
+      if (ringingForMe) {
+        if (lastIncomingCallIdRef.current !== ringingForMe.id) {
+          lastIncomingCallIdRef.current = ringingForMe.id;
+          setRingMuted(false);
+        }
+        setIncomingCall({
+          callId: ringingForMe.id,
+          threadId: ringingForMe.threadId,
+          fromUserId: ringingForMe.callerId,
+          fromDisplayName: ringingForMe.callerName,
+          fromAvatar: ringingForMe.callerAvatar,
+          callType: ringingForMe.callType,
+        });
+      } else {
+        lastIncomingCallIdRef.current = null;
+        setIncomingCall(null);
+      }
+    });
+    return () => {
+      unsub();
     };
   }, [user?.id]);
 
-  // --- WebRTC DM Voice / Video Call helpers ---
-  function sendWs(payload: Record<string, unknown>) {
-    const sock = wsRef.current;
-    if (sock && sock.readyState === WebSocket.OPEN) {
-      sock.send(JSON.stringify(payload));
+  // Synthesize incoming ringtone / outgoing ringback in sync with call state
+  useEffect(() => {
+    if (incomingCall && !ringMuted) {
+      startIncomingRingtone();
+    } else if (activeCall?.status === 'calling') {
+      startOutgoingRingback();
+    } else {
+      stopCallRinging();
     }
+    return () => {
+      stopCallRinging();
+    };
+  }, [incomingCall, ringMuted, activeCall?.status]);
+
+  // Cleanup active call listeners/media when component unmounts
+  useEffect(() => {
+    return () => {
+      stopCallRinging();
+      detachCallListeners();
+      cleanupCallMedia();
+    };
+  }, []);
+
+  // --- WebRTC DM Voice / Video Call helpers (Firestore Signaling) ---
+  function detachCallListeners() {
+    if (callDocUnsubRef.current) {
+      callDocUnsubRef.current();
+      callDocUnsubRef.current = null;
+    }
+    if (candidatesUnsubRef.current) {
+      candidatesUnsubRef.current();
+      candidatesUnsubRef.current = null;
+    }
+    activeCallIdRef.current = null;
+    remoteDescSetRef.current = false;
+    pendingIceRef.current = [];
+    seenIceIdsRef.current.clear();
+    connectedSoundPlayedRef.current = false;
   }
 
   function cleanupCallMedia() {
@@ -363,26 +425,49 @@ export default function App() {
     setRemoteStream(null);
   }
 
-  function ensurePeerConnection(threadId: string): RTCPeerConnection {
+  async function flushPendingIce(pc: RTCPeerConnection) {
+    const queue = pendingIceRef.current;
+    pendingIceRef.current = [];
+    for (const candidate of queue) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore stale ICE candidate
+      }
+    }
+  }
+
+  function markConnected() {
+    setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+    if (!connectedSoundPlayedRef.current) {
+      connectedSoundPlayedRef.current = true;
+      playCallConnectedSound();
+    }
+  }
+
+  function ensurePeerConnection(callId: string, myUserId: string): RTCPeerConnection {
     if (pcRef.current) return pcRef.current;
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+      ],
     });
     pc.onicecandidate = (e) => {
       if (e.candidate) {
-        sendWs({ type: 'call:signal', threadId, signal: { candidate: e.candidate.toJSON() } });
+        void sendIceCandidate(callId, myUserId, e.candidate.toJSON()).catch(() => {});
       }
     };
     pc.ontrack = (e) => {
       const stream = e.streams[0];
       if (stream) {
         setRemoteStream(stream);
-        setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+        markConnected();
       }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
-        setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+        markConnected();
       }
     };
     const local = localStreamRef.current;
@@ -393,7 +478,22 @@ export default function App() {
     return pc;
   }
 
-  async function acquireMedia(callType: 'voice' | 'video'): Promise<{ stream: MediaStream | null; note?: string }> {
+  function attachIceListener(callId: string, myUserId: string) {
+    candidatesUnsubRef.current = subscribeCallCandidates(callId, myUserId, (candidateId, candidate) => {
+      if (seenIceIdsRef.current.has(candidateId)) return;
+      seenIceIdsRef.current.add(candidateId);
+      const pc = pcRef.current;
+      if (pc && remoteDescSetRef.current && pc.remoteDescription) {
+        void pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+      } else {
+        pendingIceRef.current.push(candidate);
+      }
+    });
+  }
+
+  async function acquireMedia(
+    callType: 'voice' | 'video'
+  ): Promise<{ stream: MediaStream | null; note?: string }> {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       return { stream: null, note: 'Microphone/camera unavailable in this browser.' };
     }
@@ -411,47 +511,24 @@ export default function App() {
           note: callType === 'video' ? 'Camera unavailable — joined with voice.' : undefined,
         };
       } catch {
-        return { stream: null, note: 'Mic/camera permission denied — you can still share screen or take screenshots.' };
+        return {
+          stream: null,
+          note: 'Mic/camera permission denied — you can still share screen or take screenshots.',
+        };
       }
-    }
-  }
-
-  async function createAndSendOffer(threadId: string) {
-    try {
-      const pc = ensurePeerConnection(threadId);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendWs({ type: 'call:signal', threadId, signal: { sdp: pc.localDescription } });
-    } catch {
-      // Ignore if peer closed early
-    }
-  }
-
-  async function handleIncomingSignal(threadId: string, signal: Record<string, unknown>) {
-    try {
-      const pc = ensurePeerConnection(threadId);
-      if (signal.sdp) {
-        const desc = new RTCSessionDescription(signal.sdp as RTCSessionDescriptionInit);
-        await pc.setRemoteDescription(desc);
-        if (desc.type === 'offer') {
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          sendWs({ type: 'call:signal', threadId, signal: { sdp: pc.localDescription } });
-          setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : prev));
-        }
-      } else if (signal.candidate) {
-        await pc.addIceCandidate(new RTCIceCandidate(signal.candidate as RTCIceCandidateInit));
-      }
-    } catch {
-      // Ignore stale ICE / SDP signal
     }
   }
 
   async function handleStartCall(threadId: string, partnerId: string, callType: 'voice' | 'video') {
+    if (!user) return;
+    unlockCallAudio();
+    detachCallListeners();
     cleanupCallMedia();
+
     const { stream, note } = await acquireMedia(callType);
     localStreamRef.current = stream;
     setLocalStream(stream);
+
     setActiveCall({
       threadId,
       partnerId,
@@ -463,19 +540,83 @@ export default function App() {
       sharingScreen: false,
       note,
     });
-    sendWs({ type: 'call:invite', threadId, callType });
+
+    try {
+      const session = await createCallSession(user, threadId, partnerId, callType);
+      activeCallIdRef.current = session.id;
+      setActiveCall((prev) => (prev ? { ...prev, callId: session.id } : prev));
+
+      const pc = ensurePeerConnection(session.id, user.id);
+      attachIceListener(session.id, user.id);
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (pc.localDescription?.sdp) {
+        await postCallOffer(session.id, pc.localDescription.sdp);
+      }
+
+      callDocUnsubRef.current = subscribeCallDoc(session.id, async (docSnap) => {
+        if (activeCallIdRef.current !== session.id) return;
+        if (!docSnap || docSnap.status === 'declined' || docSnap.status === 'ended') {
+          const wasDeclined = docSnap?.status === 'declined';
+          detachCallListeners();
+          cleanupCallMedia();
+          setActiveCall(null);
+          playCallEndedSound();
+          notify(wasDeclined ? 'Call declined.' : 'Call ended.', wasDeclined ? 'err' : 'ok');
+          return;
+        }
+        if (docSnap.status === 'accepted') {
+          setActiveCall((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  callType: docSnap.callType,
+                  status: prev.status === 'calling' ? 'connecting' : prev.status,
+                }
+              : prev
+          );
+          if (docSnap.answer?.sdp && !remoteDescSetRef.current) {
+            try {
+              await pc.setRemoteDescription(new RTCSessionDescription(docSnap.answer));
+              remoteDescSetRef.current = true;
+              await flushPendingIce(pc);
+              markConnected();
+            } catch {
+              // Ignore stale answer
+            }
+          }
+        }
+      });
+    } catch (err) {
+      detachCallListeners();
+      cleanupCallMedia();
+      setActiveCall(null);
+      stopCallRinging();
+      notify(err instanceof Error ? err.message : 'Could not start call.', 'err');
+    }
   }
 
   async function handleAcceptIncomingCall(callType: 'voice' | 'video') {
-    if (!incomingCall) return;
-    const { threadId, fromUserId } = incomingCall;
+    if (!user || !incomingCall?.callId) return;
+    unlockCallAudio();
+    stopCallRinging();
+
+    const { callId, threadId, fromUserId } = incomingCall;
+    lastIncomingCallIdRef.current = null;
     setIncomingCall(null);
     setNav({ kind: 'dm', threadId });
+
+    detachCallListeners();
     cleanupCallMedia();
+
     const { stream, note } = await acquireMedia(callType);
     localStreamRef.current = stream;
     setLocalStream(stream);
+
+    activeCallIdRef.current = callId;
     setActiveCall({
+      callId,
       threadId,
       partnerId: fromUserId,
       callType,
@@ -486,22 +627,70 @@ export default function App() {
       sharingScreen: false,
       note,
     });
-    ensurePeerConnection(threadId);
-    sendWs({ type: 'call:accept', threadId, callType });
+
+    try {
+      const pc = ensurePeerConnection(callId, user.id);
+      attachIceListener(callId, user.id);
+      await acceptCallSession(callId, callType);
+
+      let answering = false;
+      callDocUnsubRef.current = subscribeCallDoc(callId, async (docSnap) => {
+        if (activeCallIdRef.current !== callId) return;
+        if (!docSnap || docSnap.status === 'declined' || docSnap.status === 'ended') {
+          detachCallListeners();
+          cleanupCallMedia();
+          setActiveCall(null);
+          playCallEndedSound();
+          notify('Call ended.');
+          return;
+        }
+        if (docSnap.offer?.sdp && !remoteDescSetRef.current && !answering) {
+          answering = true;
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(docSnap.offer));
+            remoteDescSetRef.current = true;
+            await flushPendingIce(pc);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            if (pc.localDescription?.sdp) {
+              await postCallAnswer(callId, pc.localDescription.sdp);
+            }
+            markConnected();
+          } catch {
+            answering = false;
+          }
+        }
+      });
+    } catch (err) {
+      detachCallListeners();
+      cleanupCallMedia();
+      setActiveCall(null);
+      notify(err instanceof Error ? err.message : 'Could not accept call.', 'err');
+    }
   }
 
   function handleDeclineIncomingCall() {
     if (!incomingCall) return;
-    sendWs({ type: 'call:decline', threadId: incomingCall.threadId });
+    unlockCallAudio();
+    stopCallRinging();
+    const callId = incomingCall.callId;
+    lastIncomingCallIdRef.current = null;
     setIncomingCall(null);
+    playCallEndedSound();
+    if (callId) {
+      void endCallSession(callId, 'declined');
+    }
   }
 
   function handleHangUpCall() {
-    if (activeCall) {
-      sendWs({ type: 'call:hangup', threadId: activeCall.threadId });
-    }
+    const callId = activeCallRef.current?.callId ?? activeCallIdRef.current;
+    detachCallListeners();
     cleanupCallMedia();
     setActiveCall(null);
+    playCallEndedSound();
+    if (callId) {
+      void endCallSession(callId, 'ended');
+    }
   }
 
   function handleToggleCallMute() {
@@ -524,14 +713,18 @@ export default function App() {
     if (existingVideo) {
       const nextOff = !call.cameraOff;
       existingVideo.enabled = !nextOff;
-      setActiveCall((prev) => (prev ? { ...prev, cameraOff: nextOff, callType: nextOff ? prev.callType : 'video' } : prev));
+      setActiveCall((prev) =>
+        prev ? { ...prev, cameraOff: nextOff, callType: nextOff ? prev.callType : 'video' } : prev
+      );
       return;
     }
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
       const videoTrack = camStream.getVideoTracks()[0];
       if (!videoTrack) return;
-      const nextLocal = stream ? new MediaStream([...stream.getAudioTracks(), videoTrack]) : new MediaStream([videoTrack]);
+      const nextLocal = stream
+        ? new MediaStream([...stream.getAudioTracks(), videoTrack])
+        : new MediaStream([videoTrack]);
       localStreamRef.current = nextLocal;
       setLocalStream(nextLocal);
       const pc = pcRef.current;
@@ -586,8 +779,10 @@ export default function App() {
   }
 
   async function handleTakeScreenshot(videoEl?: HTMLVideoElement | null, sourceLabel = 'StrikeChat') {
+    unlockCallAudio();
     try {
       const imageUrl = await captureScreenFrame(videoEl);
+      playScreenshotSound();
       setScreenshot({ imageUrl, sourceLabel });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Screenshot cancelled.', 'err');
@@ -799,6 +994,18 @@ export default function App() {
     const serverId = nav.kind === 'server' ? nav.serverId : null;
     const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
     try {
+      const targetServer =
+        targetType === 'channel' && serverId
+          ? servers.find((s) => s.id === serverId) ?? null
+          : null;
+      // Real pre-message Auto-Mod check (strict block mode)
+      if (targetServer && targetType === 'channel' && content.trim()) {
+        const modRes = await checkAndEnforceAutoMod(user, targetServer, targetId, content);
+        if (modRes.blocked) {
+          notify(modRes.reason || 'Message blocked by Auto-Mod.', 'err');
+          return;
+        }
+      }
       const res = await sendMessage(
         user,
         targetType,
@@ -811,6 +1018,10 @@ export default function App() {
       );
       setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
       setUser(res.user);
+      // Real post-message XP / leveling / custom command hooks
+      if (targetServer && targetType === 'channel' && content.trim()) {
+        void runPostMessageBotHooks(res.user, targetServer, targetId, content);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to send message.', 'err');
     }
@@ -1418,9 +1629,12 @@ export default function App() {
             }
             onStartDm={handleOpenDm}
             activeCall={activeCall}
+            incomingCall={incomingCall}
             localStream={localStream}
             remoteStream={remoteStream}
             onStartCall={handleStartCall}
+            onAcceptIncomingCall={handleAcceptIncomingCall}
+            onDeclineIncomingCall={handleDeclineIncomingCall}
             onToggleCallMute={handleToggleCallMute}
             onToggleCallCamera={handleToggleCallCamera}
             onToggleCallScreenShare={handleToggleCallScreenShare}
@@ -1428,13 +1642,57 @@ export default function App() {
             onTakeScreenshot={handleTakeScreenshot}
             onOpenGiveaways={() => setNav({ kind: 'quests' })}
             botCatalog={botCatalog}
+            onOpenBotProfile={
+              activeServer
+                ? (botId: string) => setBotProfileModal({ serverId: activeServer.id, botId })
+                : undefined
+            }
+            onDrawGiveawayWinner={
+              activeServer && activeChannel
+                ? async (msg: MessageItem) => {
+                    try {
+                      const usersMap = Object.fromEntries(users.map((u) => [u.id, u]));
+                      await drawGiveawayWinnerFromMessage(
+                        user,
+                        activeServer,
+                        activeChannel.id,
+                        msg,
+                        usersMap
+                      );
+                      notify('Giveaway winner announced!');
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Could not draw winner.', 'err');
+                    }
+                  }
+                : undefined
+            }
             onRunSlashCommand={
               activeServer && activeChannel
                 ? async (input: string) => {
                     try {
-                      const res = await runSlashCommand(user, activeServer, activeChannel.id, input);
+                      const usersMap = Object.fromEntries(users.map((u) => [u.id, u]));
+                      const res = await runSlashCommand(
+                        user,
+                        activeServer,
+                        activeChannel.id,
+                        input,
+                        usersMap
+                      );
+                      if (res.updatedServer) {
+                        setServers((prev) =>
+                          prev.map((s) => (s.id === res.updatedServer!.id ? res.updatedServer! : s))
+                        );
+                      }
                       if (res.openBotDashboard) {
                         if (res.openBotDashboard.botId) {
+                          const b = getBotById(res.openBotDashboard.botId);
+                          if (b) {
+                            window.history.replaceState(
+                              null,
+                              '',
+                              getBotDashboardHash(res.openBotDashboard.serverId, b)
+                            );
+                          }
                           setDirectBotDash({
                             serverId: res.openBotDashboard.serverId,
                             botId: res.openBotDashboard.botId,
@@ -1871,6 +2129,26 @@ export default function App() {
         onOpenFlare={() => setNav({ kind: 'player' })}
       />
 
+      {botProfileModal && (() => {
+        const pSrv = servers.find((s) => s.id === botProfileModal.serverId);
+        const pBot = getBotById(botProfileModal.botId);
+        if (!pSrv || !pBot) return null;
+        return (
+          <BotProfileCard
+            bot={pBot}
+            server={pSrv}
+            canEdit={pSrv.ownerId === user.id || user.isOwner}
+            onClose={() => setBotProfileModal(null)}
+            onCopySuccess={(t) => notify(t)}
+            onOpenDashboard={(b, mod) => {
+              setBotProfileModal(null);
+              window.history.replaceState(null, '', getBotDashboardHash(pSrv.id, b));
+              setDirectBotDash({ serverId: pSrv.id, botId: b.id, initialModule: mod });
+            }}
+          />
+        );
+      })()}
+
       <BotDashboardModal
         server={
           directBotDash
@@ -1883,6 +2161,8 @@ export default function App() {
             : null
         }
         currentUser={user}
+        users={users}
+        initialModule={directBotDash?.initialModule}
         canEdit={Boolean(
           directBotDash &&
             servers.some(
@@ -1891,7 +2171,12 @@ export default function App() {
                 (s.ownerId === user.id || user.isOwner)
             )
         )}
-        onClose={() => setDirectBotDash(null)}
+        onClose={() => {
+          setDirectBotDash(null);
+          if (window.location.hash.startsWith('#/dashboard/')) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+        }}
         onSaved={(updated) => {
           setServers((prev) =>
             prev.map((s) => (s.id === updated.id ? updated : s))
@@ -1958,6 +2243,11 @@ export default function App() {
       {incomingCall && (
         <IncomingCallBanner
           incoming={incomingCall}
+          ringMuted={ringMuted}
+          onToggleRingMute={() => {
+            unlockCallAudio();
+            setRingMuted((m) => !m);
+          }}
           onAccept={handleAcceptIncomingCall}
           onDecline={handleDeclineIncomingCall}
         />
