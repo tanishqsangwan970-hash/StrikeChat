@@ -9,8 +9,8 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import type { BotCatalogItem, BotConfig, BotSettingsMap, ServerItem } from '../types';
-import { apiRequest } from '../lib/api';
+import type { BotCatalogItem, BotConfig, BotSettingsMap, PublicUser, ServerItem } from '../types';
+import { postBotTestCard, saveBotConfig } from '../lib/firestoreStore';
 
 type DashTab = 'overview' | 'permissions' | 'settings' | 'commands';
 
@@ -38,6 +38,7 @@ function makeInitialConfig(bot: BotCatalogItem, server: ServerItem): BotConfig {
 export function BotDashboardModal({
   server,
   bot,
+  currentUser,
   canEdit,
   isSetupMode = false,
   onClose,
@@ -46,6 +47,7 @@ export function BotDashboardModal({
 }: {
   server: ServerItem | null;
   bot: BotCatalogItem | null;
+  currentUser: PublicUser;
   canEdit: boolean;
   isSetupMode?: boolean;
   onClose: () => void;
@@ -96,13 +98,7 @@ export function BotDashboardModal({
     if (!server || !bot || !config) return;
     setSaving(true);
     try {
-      const res = await apiRequest<{ server: ServerItem; deployedChannelName?: string | null }>(
-        `/api/servers/${server.id}/bots/${bot.id}/config`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ ...config, deployPanel }),
-        }
-      );
+      const res = await saveBotConfig(currentUser, server, bot.id, config, deployPanel);
       onSaved(res.server);
       onNotify(
         res.deployedChannelName
@@ -121,11 +117,8 @@ export function BotDashboardModal({
     if (!server || !bot) return;
     setSaving(true);
     try {
-      const res = await apiRequest<{ channelName: string }>(
-        `/api/servers/${server.id}/bots/${bot.id}/test`,
-        { method: 'POST' }
-      );
-      onNotify(`${bot.name} posted a status card in #${res.channelName}.`);
+      const channelName = await postBotTestCard(currentUser, server, bot.id);
+      onNotify(`${bot.name} posted a status card in #${channelName}.`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Bot test failed.', 'err');
     } finally {

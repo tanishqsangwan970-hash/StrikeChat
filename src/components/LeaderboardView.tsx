@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Award, MessageSquare, Trophy, Zap } from 'lucide-react';
 import type { LeaderboardEntry, PublicUser, ServerItem, ShopItem } from '../types';
-import { apiRequest } from '../lib/api';
+import { computeServerLeaderboard } from '../lib/firestoreStore';
 import { SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
 import { GameActivityInline } from './GameActivityBadge';
 
@@ -25,9 +25,9 @@ export function LeaderboardView({
   useEffect(() => {
     let active = true;
     setLoading(true);
-    apiRequest<{ entries: LeaderboardEntry[] }>(`/api/servers/${server.id}/leaderboard`)
-      .then((res) => {
-        if (active) setEntries(res.entries || []);
+    computeServerLeaderboard(server)
+      .then((list) => {
+        if (active) setEntries(list);
       })
       .catch(() => {
         if (active) setEntries([]);
@@ -38,7 +38,7 @@ export function LeaderboardView({
     return () => {
       active = false;
     };
-  }, [server.id]);
+  }, [server.id, server.memberIds.length, server.channels.length]);
 
   const ranked = useMemo(() => {
     const copy = [...entries];

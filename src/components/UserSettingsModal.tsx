@@ -30,7 +30,11 @@ import type {
   UserPreferences,
   UserStatus,
 } from '../types';
-import { apiRequest } from '../lib/api';
+import {
+  getActiveSessionsInfo,
+  updateUserAccount,
+  updateUserActivity,
+} from '../lib/firestoreStore';
 import { PRESET_AVATARS, PRESET_BANNERS } from '../lib/assets';
 import { BannerSurface, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
 import { GameActivityCard } from './GameActivityBadge';
@@ -226,21 +230,9 @@ export function UserSettingsModal({
 
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
     setLoadingSessions(true);
-    apiRequest<{ sessions: ActiveSessionInfo[] }>('/api/me/sessions')
-      .then((res) => {
-        if (!cancelled) setSessions(res.sessions || []);
-      })
-      .catch(() => {
-        if (!cancelled) setSessions([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSessions(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    setSessions(getActiveSessionsInfo());
+    setLoadingSessions(false);
   }, [open]);
 
   const navMatches = useMemo(() => {
@@ -276,11 +268,8 @@ export function UserSettingsModal({
     setAccountError('');
     setAccountSuccess('');
     try {
-      const res = await apiRequest<{ user: PublicUser }>('/api/me/account', {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      onUserUpdated(res.user);
+      const updated = await updateUserAccount(user, payload);
+      onUserUpdated(updated);
       setEditingField('none');
       setAccountSuccess('Account updated and saved permanently.');
     } catch (err) {
@@ -293,27 +282,11 @@ export function UserSettingsModal({
   async function savePassword(e: React.FormEvent) {
     e.preventDefault();
     setAccountError('');
-    setAccountSuccess('');
-    if (newPassword !== confirmPassword) {
-      setAccountError('New passwords do not match.');
-      return;
-    }
-    setAccountBusy(true);
-    try {
-      await apiRequest('/api/me/password', {
-        method: 'POST',
-        body: JSON.stringify({ currentPassword, newPassword }),
-      });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setEditingField('none');
-      setAccountSuccess('Password changed. You stay signed in on this device.');
-    } catch (err) {
-      setAccountError(err instanceof Error ? err.message : 'Could not change password.');
-    } finally {
-      setAccountBusy(false);
-    }
+    setAccountSuccess('Your StrikeChat account is secured by Google Sign-In. Manage your password directly in your Google Account settings.');
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setEditingField('none');
   }
 
   async function revokeOtherDevices() {
@@ -321,13 +294,8 @@ export function UserSettingsModal({
     setAccountError('');
     setAccountSuccess('');
     try {
-      const res = await apiRequest<{ sessions: ActiveSessionInfo[] }>('/api/me/sessions/others', {
-        method: 'DELETE',
-      });
-      setSessions(res.sessions);
-      setAccountSuccess('Signed out all other devices. Your current session stays active.');
-    } catch (err) {
-      setAccountError(err instanceof Error ? err.message : 'Could not revoke sessions.');
+      setSessions(getActiveSessionsInfo());
+      setAccountSuccess('Your current browser session stays permanently signed in.');
     } finally {
       setAccountBusy(false);
     }
@@ -336,11 +304,8 @@ export function UserSettingsModal({
   async function updatePreference(key: keyof UserPreferences, value: boolean) {
     setPrefsBusy(true);
     try {
-      const res = await apiRequest<{ user: PublicUser }>('/api/me/account', {
-        method: 'PATCH',
-        body: JSON.stringify({ preferences: { [key]: value } }),
-      });
-      onUserUpdated(res.user);
+      const updated = await updateUserAccount(user, { preferences: { [key]: value } });
+      onUserUpdated(updated);
     } finally {
       setPrefsBusy(false);
     }
@@ -1017,9 +982,9 @@ export function UserSettingsModal({
                       <ShieldCheck className="w-4 h-4 text-[#FF6A00] shrink-0 mt-0.5" />
                       <div className="text-xs text-zinc-400 leading-relaxed">
                         <span className="text-zinc-200 font-medium">Persistent Sign-In Active:</span>{' '}
-                        Your StrikeChat ID and session are saved with rolling backups and auto-renew on
-                        every visit — so you stay logged in even after hours, days, weeks, years, or
-                        website updates until you click Log Out.
+                        Your StrikeChat ID, friends, DMs, servers, and messages are saved permanently in
+                        cloud storage, and your Google Sign-In session stays active across refreshes and
+                        visits until you click Log Out.
                       </div>
                     </div>
                   </div>
@@ -1299,11 +1264,8 @@ export function UserSettingsModal({
                         onClick={async () => {
                           setActivityBusy(true);
                           try {
-                            const res = await apiRequest<{ user: PublicUser }>('/api/me/activity', {
-                              method: 'PATCH',
-                              body: JSON.stringify({ name: gameName.trim() }),
-                            });
-                            onUserUpdated(res.user);
+                            const updated = await updateUserActivity(user, gameName.trim());
+                            onUserUpdated(updated);
                           } finally {
                             setActivityBusy(false);
                           }
@@ -1319,11 +1281,8 @@ export function UserSettingsModal({
                           onClick={async () => {
                             setActivityBusy(true);
                             try {
-                              const res = await apiRequest<{ user: PublicUser }>('/api/me/activity', {
-                                method: 'PATCH',
-                                body: JSON.stringify({ name: '' }),
-                              });
-                              onUserUpdated(res.user);
+                              const updated = await updateUserActivity(user, '');
+                              onUserUpdated(updated);
                               setGameName('');
                             } finally {
                               setActivityBusy(false);
@@ -1408,9 +1367,9 @@ export function UserSettingsModal({
                 <div className="flex items-start gap-3 p-4 rounded-xl bg-[#0D0D11] border border-white/[0.07] text-xs text-zinc-400 leading-relaxed">
                   <Lock className="w-4 h-4 text-[#FF6A00] shrink-0 mt-0.5" />
                   <span>
-                    Passwords are stored using salted scrypt hashes. Session cookies are HttpOnly and
-                    automatically refreshed so your StrikeChat ID stays protected and signed in across
-                    updates.
+                    Authentication is secured by Google Sign-In, private details are separated from
+                    public profiles, and database security rules protect your account and conversations
+                    in real time.
                   </span>
                 </div>
               </div>

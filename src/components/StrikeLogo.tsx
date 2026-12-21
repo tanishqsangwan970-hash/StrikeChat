@@ -5,6 +5,7 @@ import {
   getBannerBackgroundStyle,
   getNameEffectClasses,
   STRIKE_GIFS,
+  STRIKE_IMAGES,
 } from '../lib/assets';
 
 export const STRIKE_LOGO_URL = '/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png';
@@ -134,6 +135,19 @@ function AvatarDecorationOverlay({
     );
   }
 
+  if (frameKey === 'aurora_fox') {
+    return (
+      <div className="pointer-events-none absolute -inset-[28%] z-10 flex items-center justify-center">
+        <img
+          src={STRIKE_IMAGES.shopAuroraFox}
+          alt=""
+          className="w-full h-full object-contain rounded-full mix-blend-screen select-none"
+          draggable={false}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="pointer-events-none absolute -inset-[3px] z-10 rounded-full border-2 border-[#FF6A00] anim-strike-glow" />
   );
@@ -228,7 +242,9 @@ export function StrikeName({
   showTags = true,
   className = '',
 }: {
-  user: Pick<PublicUser, 'displayName' | 'equippedNameEffect' | 'equippedBadge' | 'isOwner' | 'isPlayer'>;
+  user: Pick<PublicUser, 'displayName' | 'equippedNameEffect' | 'equippedBadge' | 'isOwner' | 'isPlayer'> & {
+    equippedNameplate?: string | null;
+  };
   shopItems: ShopItem[];
   overrideEffectKey?: string | null;
   showTags?: boolean;

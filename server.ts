@@ -2161,6 +2161,103 @@ async function startServer(): Promise<void> {
     res.json({ bots: BOT_CATALOG });
   });
 
+  // Live GIF Search & Trending proxy (uses KLIPY_API_KEY, GIPHY_API_KEY, or TENOR_API_KEY if configured)
+  type GifSearchResult = { id: string; title: string; url: string; previewUrl: string; source: string };
+
+  async function fetchExternalGifs(mode: 'trending' | 'search', queryText: string): Promise<{ gifs: GifSearchResult[]; provider: string | null }> {
+    const q = encodeURIComponent(queryText.trim());
+    const klipyKey = (process.env.KLIPY_API_KEY || '').trim();
+    const giphyKey = (process.env.GIPHY_API_KEY || '').trim();
+    const tenorKey = (process.env.TENOR_API_KEY || '').trim();
+
+    if (klipyKey) {
+      const endpoint =
+        mode === 'search' && q
+          ? `https://api.klipy.com/api/v1/${klipyKey}/gifs/search?q=${q}&per_page=24`
+          : `https://api.klipy.com/api/v1/${klipyKey}/gifs/trending?per_page=24`;
+      const resp = await fetch(endpoint);
+      if (resp.ok) {
+        const json = (await resp.json()) as { data?: { data?: Array<Record<string, unknown>> } | Array<Record<string, unknown>> };
+        const items = Array.isArray(json.data) ? json.data : json.data?.data || [];
+        const gifs: GifSearchResult[] = [];
+        for (const item of items) {
+          const file = (item.file as Record<string, Record<string, { url?: string }>> | undefined) || {};
+          const fullUrl = file.hd?.gif?.url || file.md?.gif?.url || file.sm?.gif?.url || '';
+          const prevUrl = file.sm?.gif?.url || file.xs?.gif?.url || fullUrl;
+          if (fullUrl) {
+            gifs.push({ id: String(item.id || fullUrl), title: String(item.title || 'GIF'), url: fullUrl, previewUrl: prevUrl, source: 'klipy' });
+          }
+        }
+        if (gifs.length) return { gifs, provider: 'KLIPY' };
+      }
+    }
+
+    if (giphyKey) {
+      const endpoint =
+        mode === 'search' && q
+          ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyKey)}&q=${q}&limit=24&rating=pg-13`
+          : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyKey)}&limit=24&rating=pg-13`;
+      const resp = await fetch(endpoint);
+      if (resp.ok) {
+        const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+        const items = json.data || [];
+        const gifs: GifSearchResult[] = [];
+        for (const item of items) {
+          const images = (item.images as Record<string, { url?: string }> | undefined) || {};
+          const fullUrl = images.downsized_medium?.url || images.original?.url || '';
+          const prevUrl = images.fixed_height_small?.url || images.fixed_width_small?.url || fullUrl;
+          if (fullUrl) {
+            gifs.push({ id: String(item.id || fullUrl), title: String(item.title || 'GIF'), url: fullUrl, previewUrl: prevUrl, source: 'giphy' });
+          }
+        }
+        if (gifs.length) return { gifs, provider: 'GIPHY' };
+      }
+    }
+
+    if (tenorKey) {
+      const endpoint =
+        mode === 'search' && q
+          ? `https://tenor.googleapis.com/v2/search?key=${encodeURIComponent(tenorKey)}&q=${q}&limit=24&contentfilter=medium`
+          : `https://tenor.googleapis.com/v2/featured?key=${encodeURIComponent(tenorKey)}&limit=24&contentfilter=medium`;
+      const resp = await fetch(endpoint);
+      if (resp.ok) {
+        const json = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+        const items = json.results || [];
+        const gifs: GifSearchResult[] = [];
+        for (const item of items) {
+          const formats = (item.media_formats as Record<string, { url?: string }> | undefined) || {};
+          const fullUrl = formats.gif?.url || formats.mediumgif?.url || formats.tinygif?.url || '';
+          const prevUrl = formats.tinygif?.url || formats.nanogif?.url || fullUrl;
+          if (fullUrl) {
+            gifs.push({ id: String(item.id || fullUrl), title: String(item.content_description || 'GIF'), url: fullUrl, previewUrl: prevUrl, source: 'tenor' });
+          }
+        }
+        if (gifs.length) return { gifs, provider: 'Tenor' };
+      }
+    }
+
+    return { gifs: [], provider: null };
+  }
+
+  app.get('/api/gifs/trending', async (_req, res) => {
+    try {
+      const result = await fetchExternalGifs('trending', '');
+      res.json(result);
+    } catch {
+      res.json({ gifs: [], provider: null });
+    }
+  });
+
+  app.get('/api/gifs/search', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+    try {
+      const result = await fetchExternalGifs('search', q);
+      res.json(result);
+    } catch {
+      res.json({ gifs: [], provider: null });
+    }
+  });
+
   app.put('/api/servers/:serverId/rules', (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;

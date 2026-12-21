@@ -136,9 +136,7 @@ export function OwnerPanelView({
           </div>
           <p className="text-sm text-zinc-400 leading-relaxed mb-4">
             This panel lets the StrikeChat owner manage giveaways, quests, shop items, and Sparks.
-            {ownerPasscodeConfigured
-              ? ' Enter your configured Owner Passcode to unlock access.'
-              : ' The first account registered on StrikeChat receives Owner access automatically. Set STRIKE_OWNER_PASSCODE in your environment secrets to allow passcode unlocking.'}
+            Access is automatically granted when signed in with the verified owner Google account.
           </p>
           {ownerPasscodeConfigured && (
             <form
@@ -459,10 +457,11 @@ export function OwnerPanelView({
                   </select>
                   <input
                     type="number"
-                    min={0}
+                    min={99}
+                    max={1000}
                     value={itemPrice}
                     onChange={(e) => setItemPrice(Number(e.target.value))}
-                    placeholder="Price in Sparks"
+                    placeholder="Price (99–1000 Sparks)"
                     className="px-3.5 py-2 rounded-lg bg-[#09090B] border border-white/10 text-sm text-white font-mono-tabular focus:outline-none focus:border-[#FF6A00]"
                   />
                 </div>

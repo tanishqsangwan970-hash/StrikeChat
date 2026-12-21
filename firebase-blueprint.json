@@ -1,0 +1,363 @@
+{
+  "entities": {
+    "PublicUser": {
+      "title": "PublicUser",
+      "description": "Public profile record for a StrikeChat member without PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-z0-9._-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "avatar": { "type": "string", "maxLength": 450000 },
+        "banner": { "type": "string", "maxLength": 450000 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "pronouns": { "type": "string", "maxLength": 40 },
+        "customStatus": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["online", "idle", "dnd", "invisible"] },
+        "isOnline": { "type": "boolean" },
+        "isOwner": { "type": "boolean" },
+        "isPlayer": { "type": "boolean" },
+        "sparks": { "type": "number" },
+        "boostTokens": { "type": "number" },
+        "inventory": { "type": "array" },
+        "equippedFrame": { "type": "string", "maxLength": 128 },
+        "equippedBannerItem": { "type": "string", "maxLength": 128 },
+        "equippedNameEffect": { "type": "string", "maxLength": 128 },
+        "equippedBadge": { "type": "string", "maxLength": 128 },
+        "stats": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "username", "displayName", "status", "isOnline", "isOwner", "isPlayer", "sparks", "boostTokens", "inventory", "stats", "createdAt", "updatedAt"]
+    },
+    "PrivateUserInfo": {
+      "title": "PrivateUserInfo",
+      "description": "Private PII and personal preferences isolated per user.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "preferences": { "type": "object" },
+        "claimedQuests": { "type": "object" },
+        "gamePlaySeconds": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "preferences", "claimedQuests", "gamePlaySeconds", "updatedAt"]
+    },
+    "UserLookup": {
+      "title": "UserLookup",
+      "description": "Non-listable lookup entry mapping username or email hash to a userId.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "updatedAt"]
+    },
+    "Server": {
+      "title": "Server",
+      "description": "Community server containing channels, rules, bots, and member list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 300 },
+        "icon": { "type": "string", "maxLength": 4 },
+        "iconColor": { "type": "string", "maxLength": 24 },
+        "banner": { "type": "string", "maxLength": 450000 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteCode": { "type": "string", "maxLength": 32 },
+        "boostCount": { "type": "number" },
+        "memberIds": { "type": "array" },
+        "channels": { "type": "array" },
+        "rules": { "type": "array" },
+        "bots": { "type": "array" },
+        "botConfigs": { "type": "object" },
+        "botStats": { "type": "object" },
+        "isOfficial": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "icon", "iconColor", "ownerId", "inviteCode", "boostCount", "memberIds", "channels", "isOfficial", "createdAt", "updatedAt"]
+    },
+    "ServerInvite": {
+      "title": "ServerInvite",
+      "description": "Invite code lookup entry mapping code to serverId.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverName": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "serverId", "serverName", "createdBy", "createdAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message inside a server channel or DM thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["channel", "dm"] },
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "content": { "type": "string", "maxLength": 4000 },
+        "gifId": { "type": "string", "maxLength": 128 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "botMeta": { "type": "object" },
+        "reactions": { "type": "array" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "targetId", "authorId", "content", "reactions", "createdAt", "updatedAt"]
+    },
+    "ServerWebhook": {
+      "title": "ServerWebhook",
+      "description": "Configured webhook entry for a server channel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "secret": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "serverId", "channelId", "name", "createdBy", "createdAt"]
+    },
+    "DmThread": {
+      "title": "DmThread",
+      "description": "Direct message thread between two users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantIds", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request or accepted friendship between two users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUserId", "toUserId", "participantIds", "status", "createdAt", "updatedAt"]
+    },
+    "ShopItem": {
+      "title": "ShopItem",
+      "description": "Cosmetic or boost item sold in the Sparks shop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "enum": ["frame", "banner", "name_effect", "badge", "boost"] },
+        "priceSparks": { "type": "number" },
+        "rarity": { "type": "string", "enum": ["common", "rare", "epic", "legendary"] },
+        "visualKey": { "type": "string", "maxLength": 64 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "playerOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "category", "priceSparks", "rarity", "visualKey", "createdAt"]
+    },
+    "QuestItem": {
+      "title": "QuestItem",
+      "description": "Reward quest managed by the app owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "rewardSparks": { "type": "number" },
+        "actionType": { "type": "string", "enum": ["daily_checkin", "send_message", "join_server", "update_profile", "add_friend", "play_game", "custom"] },
+        "targetCount": { "type": "number" },
+        "targetGame": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "rewardSparks", "actionType", "targetCount", "active", "createdAt"]
+    },
+    "GiveawayItem": {
+      "title": "GiveawayItem",
+      "description": "Community giveaway managed by the owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "prizeType": { "type": "string", "enum": ["sparks", "item", "player"] },
+        "prizeAmount": { "type": "number" },
+        "prizeItemId": { "type": "string", "maxLength": 128 },
+        "endsAt": { "type": "string", "format": "date-time" },
+        "entrantIds": { "type": "array" },
+        "winnerId": { "type": "string", "maxLength": 128 },
+        "winnerName": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "prizeType", "prizeAmount", "endsAt", "entrantIds", "status", "createdAt", "updatedAt"]
+    },
+    "SquadItem": {
+      "title": "SquadItem",
+      "description": "LFG squad listing for gaming teams.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverId": { "type": "string", "maxLength": 128 },
+        "serverName": { "type": "string", "maxLength": 64 },
+        "voiceChannelId": { "type": "string", "maxLength": 128 },
+        "voiceChannelName": { "type": "string", "maxLength": 64 },
+        "creatorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "game": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "rank": { "type": "string", "maxLength": 48 },
+        "region": { "type": "string", "maxLength": 48 },
+        "maxSize": { "type": "number" },
+        "memberIds": { "type": "array" },
+        "pendingMemberIds": { "type": "array" },
+        "note": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["open", "full"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "creatorId", "game", "rank", "region", "maxSize", "memberIds", "note", "status", "createdAt", "updatedAt"]
+    },
+    "VoiceChannelPresence": {
+      "title": "VoiceChannelPresence",
+      "description": "Active member presence inside a voice channel.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "serverId", "userIds", "updatedAt"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Support message sent through Contact Us.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "subject", "message", "createdAt"]
+    },
+    "AdminEntry": {
+      "title": "AdminEntry",
+      "description": "Registry of StrikeChat owner/admin UIDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "SeedSentinel": {
+      "title": "SeedSentinel",
+      "description": "One-time database seed marker.",
+      "type": "object",
+      "properties": {
+        "seeded": { "type": "boolean" },
+        "seededBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seeded", "seededBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/SeedSentinel" },
+      "description": "One-time seed sentinel document."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Owner/admin privilege registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PublicUser" },
+      "description": "Public profile records (no email or phone)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserInfo" },
+      "description": "Private PII and user settings."
+    },
+    "/userLookups/{lookupKey}": {
+      "schema": { "$ref": "#/entities/UserLookup" },
+      "description": "Non-listable lookup by username or email hash."
+    },
+    "/servers/{serverId}": {
+      "schema": { "$ref": "#/entities/Server" },
+      "description": "Community servers."
+    },
+    "/servers/{serverId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Server channel messages."
+    },
+    "/servers/{serverId}/webhooks/{webhookId}": {
+      "schema": { "$ref": "#/entities/ServerWebhook" },
+      "description": "Server channel webhooks."
+    },
+    "/serverInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/ServerInvite" },
+      "description": "Invite code lookup records."
+    },
+    "/dmThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/DmThread" },
+      "description": "Direct message conversations between 2 users."
+    },
+    "/dmThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Direct messages within a thread."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend requests and accepted friendships."
+    },
+    "/shopItems/{itemId}": {
+      "schema": { "$ref": "#/entities/ShopItem" },
+      "description": "Sparks shop catalog."
+    },
+    "/quests/{questId}": {
+      "schema": { "$ref": "#/entities/QuestItem" },
+      "description": "Active and archived Sparks quests."
+    },
+    "/giveaways/{giveawayId}": {
+      "schema": { "$ref": "#/entities/GiveawayItem" },
+      "description": "Community giveaways."
+    },
+    "/squads/{squadId}": {
+      "schema": { "$ref": "#/entities/SquadItem" },
+      "description": "LFG squad listings."
+    },
+    "/voiceChannels/{channelId}": {
+      "schema": { "$ref": "#/entities/VoiceChannelPresence" },
+      "description": "Live voice channel presence."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ContactInquiry" },
+      "description": "Contact Us submissions."
+    }
+  }
+}

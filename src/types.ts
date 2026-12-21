@@ -26,6 +26,8 @@ export interface PublicUser {
   equippedBannerItem: string | null;
   equippedNameEffect: string | null;
   equippedBadge: string | null;
+  equippedNameplate?: string | null;
+  equippedEffect?: string | null;
   claimedQuests: Record<string, string>;
   createdAt: string;
   stats: {
@@ -65,6 +67,7 @@ export interface Channel {
   name: string;
   topic: string;
   type: 'text' | 'voice';
+  icon?: string;
   createdAt: string;
 }
 
@@ -140,13 +143,45 @@ export interface ServerWebhook {
   createdAt: string;
 }
 
+export interface ServerCustomEmoji {
+  id: string;
+  name: string;
+  emoji?: string;
+  imageUrl?: string;
+}
+
+export interface ServerSticker {
+  id: string;
+  name: string;
+  emoji: string;
+  imageUrl?: string;
+}
+
+export interface ServerSound {
+  id: string;
+  name: string;
+  emoji: string;
+  tone: string;
+}
+
+export interface ServerRole {
+  id: string;
+  name: string;
+  color: string;
+  permissions: string[];
+}
+
 export interface ServerItem {
   id: string;
   name: string;
   description: string;
   icon: string;
   iconColor: string;
+  iconUrl?: string;
   banner?: string;
+  bannerColor?: string;
+  tag?: string;
+  tags?: string[];
   ownerId: string;
   inviteCode: string;
   boostCount: number;
@@ -156,6 +191,10 @@ export interface ServerItem {
   bots?: string[];
   botConfigs?: Record<string, BotConfig>;
   botStats?: Record<string, { xp: number; level: number; warns: number; invites: number }>;
+  customEmojis?: ServerCustomEmoji[];
+  stickers?: ServerSticker[];
+  soundboard?: ServerSound[];
+  roles?: ServerRole[];
   isOfficial?: boolean;
   createdAt: string;
 }
@@ -199,6 +238,13 @@ export interface MessageBotMeta {
   command?: string;
 }
 
+export interface MessageAttachment {
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl: string;
+}
+
 export interface MessageItem {
   id: string;
   targetType: 'channel' | 'dm';
@@ -207,8 +253,12 @@ export interface MessageItem {
   content: string;
   gifId?: string | null;
   imageUrl?: string | null;
+  attachment?: MessageAttachment | null;
   botMeta?: MessageBotMeta | null;
   reactions: MessageReaction[];
+  pinned?: boolean;
+  pinnedBy?: string | null;
+  pinnedAt?: string;
   editedAt?: string;
   createdAt: string;
 }
@@ -228,7 +278,15 @@ export interface FriendRequest {
   createdAt: string;
 }
 
-export type ShopCategory = 'frame' | 'banner' | 'name_effect' | 'badge' | 'boost';
+export type ShopCategory =
+  | 'frame'
+  | 'banner'
+  | 'name_effect'
+  | 'badge'
+  | 'boost'
+  | 'nameplate'
+  | 'effect'
+  | 'bundle';
 export type ShopRarity = 'common' | 'rare' | 'epic' | 'legendary';
 
 export interface ShopItem {
@@ -237,9 +295,15 @@ export interface ShopItem {
   description: string;
   category: ShopCategory;
   priceSparks: number;
+  originalPrice?: number;
+  priceInr?: number;
+  originalPriceInr?: number;
+  comingSoon?: boolean;
   rarity: ShopRarity;
   visualKey: string;
   imageUrl?: string;
+  tag?: string;
+  bundleItems?: string[];
   playerOnly?: boolean;
   createdAt: string;
 }

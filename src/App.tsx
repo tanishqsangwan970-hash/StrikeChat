@@ -25,6 +25,7 @@ import type {
   DmThread,
   FriendRequest,
   GiveawayItem,
+  MessageAttachment,
   MessageItem,
   PublicUser,
   QuestActionType,
@@ -42,7 +43,61 @@ import {
   PrivacyPolicyPage,
   TermsPage,
 } from './components/InfoPages';
-import { apiRequest } from './lib/api';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './lib/firebase';
+import { BOT_CATALOG } from './lib/bots';
+import { EXTENDED_SHOP_ITEMS } from './lib/assets';
+import {
+  boostServer,
+  buyShopItem,
+  cancelSquadRequest,
+  claimQuest,
+  createChannel,
+  createGiveaway,
+  createQuest,
+  createServer,
+  createShopItem,
+  createSquad,
+  deleteChannel,
+  deleteGiveaway,
+  deleteInquiry,
+  deleteMessage,
+  deleteQuest,
+  deleteServer,
+  deleteShopItem,
+  deleteSquad,
+  drawGiveawayWinner,
+  editMessage,
+  enterGiveaway,
+  equipUserItem,
+  fetchBootstrapData,
+  fetchInquiries,
+  fetchOwnerOverview,
+  grantSparks,
+  inviteFriendToServer,
+  joinOrRequestSquad,
+  joinServerByInvite,
+  kickSquadMember,
+  leaveServer,
+  leaveSquad,
+  openOrCreateDmThread,
+  respondSquadRequest,
+  respondToFriendRequest,
+  runSlashCommand,
+  sendFriendRequest,
+  sendMessage,
+  signOutStrike,
+  subscribeCoreCollections,
+  subscribeMessages,
+  toggleMessageReaction,
+  togglePinMessage,
+  toggleQuest,
+  toggleVoiceChannel,
+  updateChannelIcon,
+  updateServer,
+  updateUserActivity,
+  updateUserProfile,
+} from './lib/firestoreStore';
 import { AuthView } from './components/AuthView';
 import { ChatView } from './components/ChatView';
 import { FriendsView } from './components/FriendsView';
@@ -53,6 +108,7 @@ import {
 } from './components/Modals';
 import { ServerSettingsModal } from './components/ServerSettingsModal';
 import { BotDashboardModal } from './components/BotDashboardModal';
+import { ChannelIcon } from './components/ChannelIcon';
 import { UserSettingsModal } from './components/UserSettingsModal';
 import { LeaderboardView } from './components/LeaderboardView';
 import { SquadFinderView } from './components/SquadFinderView';
@@ -147,9 +203,7 @@ export default function App() {
     setShopItems(payload.shopItems);
     setQuests(payload.quests);
     setGiveaways(payload.giveaways);
-    apiRequest<{ bots: BotCatalogItem[] }>('/api/bots/catalog')
-      .then((res) => setBotCatalog(res.bots || []))
-      .catch(() => {});
+    setBotCatalog(BOT_CATALOG);
     setVoicePresence(payload.voicePresence || {});
     setOwnerPasscodeConfigured(Boolean(payload.ownerPasscodeConfigured));
 
@@ -161,124 +215,74 @@ export default function App() {
     }
   }, []);
 
-  // Load existing session on mount
+  // Restore persistent Firebase Auth session on mount (stays signed in across refreshes & days)
   useEffect(() => {
     let active = true;
-    apiRequest<AppBootstrapPayload>('/api/bootstrap')
-      .then((payload) => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+      if (!fbUser) {
+        setUser(null);
+        setBooting(false);
+        return;
+      }
+      try {
+        const payload = await fetchBootstrapData(fbUser);
         if (active) applyBootstrap(payload);
-      })
-      .catch(() => {
-        // Not signed in yet
-      })
-      .finally(() => {
+      } catch (err) {
+        console.error('Failed to load StrikeChat profile:', err);
+      } finally {
         if (active) setBooting(false);
-      });
+      }
+    });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [applyBootstrap]);
 
-  // Real-time WebSocket sync
+  // Real-time Firestore sync across tabs, refreshes, and devices
+  useEffect(() => {
+    if (!user?.id) return;
+    const unsub = subscribeCoreCollections(user.id, {
+      onUsers: setUsers,
+      onMeUpdated: (patch) =>
+        setUser((prev) => (prev ? { ...prev, ...patch } : prev)),
+      onServers: setServers,
+      onDmThreads: setDmThreads,
+      onFriendRequests: setFriendRequests,
+      onShopItems: setShopItems,
+      onQuests: setQuests,
+      onGiveaways: setGiveaways,
+      onSquads: setSquads,
+      onVoicePresence: setVoicePresence,
+    });
+    return unsub;
+  }, [user?.id]);
+
+  // Optional WebSocket signaling channel for peer-to-peer DM calls (data sync uses Firestore onSnapshot)
   useEffect(() => {
     if (!user) return;
     let ws: WebSocket | null = null;
     let closedByCleanup = false;
     let retryTimer: number | null = null;
+    let authRejected = false;
 
     const connect = () => {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-      wsRef.current = ws;
+      if (authRejected || closedByCleanup) return;
+      try {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+        wsRef.current = ws;
+      } catch {
+        return;
+      }
 
       ws.onmessage = (event) => {
         try {
           const parsed = JSON.parse(event.data) as { type: string; data: unknown };
           const { type, data } = parsed;
 
-          if (type === 'presence:update') {
-            const d = data as { userId: string; isOnline: boolean };
-            setUsers((prev) =>
-              prev.map((u) => (u.id === d.userId ? { ...u, isOnline: d.isOnline } : u))
-            );
-          } else if (type === 'user:updated') {
-            const updated = data as PublicUser;
-            setUsers((prev) => {
-              const exists = prev.some((u) => u.id === updated.id);
-              if (!exists) return [...prev, updated];
-              return prev.map((u) => (u.id === updated.id ? { ...u, ...updated } : u));
-            });
-            setUser((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated, email: prev.email, claimedQuests: prev.claimedQuests } : prev));
-          } else if (type === 'message:created') {
-            const msg = data as MessageItem;
-            const current = navRef.current;
-            const matches =
-              (current.kind === 'server' && msg.targetType === 'channel' && current.channelId === msg.targetId) ||
-              (current.kind === 'dm' && msg.targetType === 'dm' && current.threadId === msg.targetId);
-            if (matches) {
-              setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-            }
-          } else if (type === 'message:updated') {
-            const msg = data as MessageItem;
-            setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
-          } else if (type === 'message:deleted') {
-            const d = data as { messageId: string };
-            setMessages((prev) => prev.filter((m) => m.id !== d.messageId));
-          } else if (type === 'server:created') {
-            const srv = data as ServerItem;
-            setServers((prev) => (prev.some((s) => s.id === srv.id) ? prev : [...prev, srv]));
-          } else if (type === 'server:updated') {
-            const srv = data as ServerItem;
-            setServers((prev) => {
-              const exists = prev.some((s) => s.id === srv.id);
-              if (!exists) return [...prev, srv];
-              return prev.map((s) => (s.id === srv.id ? srv : s));
-            });
-          } else if (type === 'server:deleted') {
-            const d = data as { serverId: string };
-            setServers((prev) => prev.filter((s) => s.id !== d.serverId));
-            setNav((prev) =>
-              prev.kind === 'server' && prev.serverId === d.serverId ? { kind: 'friends' } : prev
-            );
-          } else if (type === 'dm:created') {
-            const thread = data as DmThread;
-            setDmThreads((prev) =>
-              prev.some((t) => t.id === thread.id) ? prev : [thread, ...prev]
-            );
-          } else if (type === 'friend:updated') {
-            const req = data as FriendRequest;
-            setFriendRequests((prev) => {
-              const exists = prev.some((r) => r.id === req.id);
-              if (!exists) return [req, ...prev];
-              return prev.map((r) => (r.id === req.id ? req : r));
-            });
-          } else if (type === 'shop:updated') {
-            setShopItems(data as ShopItem[]);
-          } else if (type === 'quest:updated') {
-            setQuests(data as QuestItem[]);
-          } else if (type === 'giveaway:updated') {
-            const gw = data as GiveawayItem;
-            setGiveaways((prev) => {
-              const exists = prev.some((g) => g.id === gw.id);
-              if (!exists) return [gw, ...prev];
-              return prev.map((g) => (g.id === gw.id ? gw : g));
-            });
-          } else if (type === 'giveaway:deleted') {
-            const d = data as { giveawayId: string };
-            setGiveaways((prev) => prev.filter((g) => g.id !== d.giveawayId));
-          } else if (type === 'voice:updated') {
-            setVoicePresence(data as Record<string, string[]>);
-          } else if (type === 'squad:updated') {
-            const sq = data as SquadItem;
-            setSquads((prev) => {
-              const exists = prev.some((x) => x.id === sq.id);
-              if (!exists) return [sq, ...prev];
-              return prev.map((x) => (x.id === sq.id ? sq : x));
-            });
-          } else if (type === 'squad:deleted') {
-            const d = data as { squadId: string };
-            setSquads((prev) => prev.filter((x) => x.id !== d.squadId));
-          } else if (type === 'call:invite') {
+          if (type === 'call:invite') {
             const d = data as IncomingCallState;
             setIncomingCall(d);
           } else if (type === 'call:accept') {
@@ -313,10 +317,14 @@ export default function App() {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (wsRef.current === ws) wsRef.current = null;
-        if (!closedByCleanup) {
-          retryTimer = window.setTimeout(connect, 2200);
+        if (event.code === 1008 || event.code === 1006) {
+          authRejected = true;
+          return;
+        }
+        if (!closedByCleanup && !authRejected) {
+          retryTimer = window.setTimeout(connect, 5000);
         }
       };
     };
@@ -586,41 +594,39 @@ export default function App() {
     }
   }
 
-  // Fetch messages when active channel/DM changes
+  // Subscribe to real-time messages when active channel/DM changes
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
     if (nav.kind !== 'server' && nav.kind !== 'dm') {
       return;
     }
     const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const serverId = nav.kind === 'server' ? nav.serverId : null;
     const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
-    let active = true;
     setLoadingMessages(true);
-    apiRequest<{ messages: MessageItem[] }>(`/api/messages/${targetType}/${targetId}`)
-      .then((res) => {
-        if (active) setMessages(res.messages);
-      })
-      .catch(() => {
-        if (active) setMessages([]);
-      })
-      .finally(() => {
-        if (active) setLoadingMessages(false);
-      });
+    const unsub = subscribeMessages(targetType, serverId, targetId, (nextMsgs) => {
+      setMessages(nextMsgs);
+      setLoadingMessages(false);
+    });
     return () => {
-      active = false;
+      unsub();
     };
-  }, [user, nav]);
+  }, [user?.id, nav]);
 
-  // Fetch Owner overview & contact inquiries when visiting Owner Panel
+  // Redirect non-owners away from Owner Panel and fetch overview for verified owners
   useEffect(() => {
-    if (!user?.isOwner || nav.kind !== 'owner') return;
-    apiRequest<{ stats: typeof ownerStats }>('/api/owner/overview')
-      .then((res) => setOwnerStats(res.stats))
+    if (nav.kind !== 'owner') return;
+    if (!user?.isOwner) {
+      setNav({ kind: 'friends' });
+      return;
+    }
+    fetchOwnerOverview(users, servers, quests, giveaways)
+      .then(setOwnerStats)
       .catch(() => {});
-    apiRequest<{ inquiries: ContactInquiry[] }>('/api/owner/inquiries')
-      .then((res) => setOwnerInquiries(res.inquiries))
+    fetchInquiries()
+      .then(setOwnerInquiries)
       .catch(() => {});
-  }, [user?.isOwner, nav.kind, servers.length, users.length, giveaways.length]);
+  }, [user?.isOwner, nav.kind, servers, users, quests, giveaways]);
 
   // Close context menus / modals on Escape or window click
   useEffect(() => {
@@ -649,6 +655,32 @@ export default function App() {
     return map;
   }, [users]);
 
+  const mergedShopItems = useMemo(() => {
+    const map = new Map<string, ShopItem>();
+    for (const ext of EXTENDED_SHOP_ITEMS) {
+      map.set(ext.id, { ...ext, createdAt: new Date().toISOString() });
+    }
+    for (const live of shopItems) {
+      const ext = EXTENDED_SHOP_ITEMS.find((e) => e.id === live.id);
+      map.set(
+        live.id,
+        ext
+          ? {
+              ...live,
+              imageUrl: ext.imageUrl || live.imageUrl,
+              tag: ext.tag || live.tag,
+              bundleItems: ext.bundleItems || live.bundleItems,
+              originalPrice: ext.originalPrice || live.originalPrice,
+              priceInr: ext.priceInr,
+              originalPriceInr: ext.originalPriceInr,
+              comingSoon: ext.comingSoon,
+            }
+          : live
+      );
+    }
+    return Array.from(map.values());
+  }, [shopItems]);
+
   const acceptedFriends = useMemo(() => {
     if (!user) return [];
     return friendRequests
@@ -660,13 +692,7 @@ export default function App() {
       .filter((u): u is PublicUser => Boolean(u));
   }, [friendRequests, user, userMap]);
 
-  // Load Squad Finder list when signed in
-  useEffect(() => {
-    if (!user) return;
-    apiRequest<{ squads: SquadItem[] }>('/api/squads')
-      .then((res) => setSquads(res.squads || []))
-      .catch(() => {});
-  }, [user?.id]);
+  // Squads are synced live via subscribeCoreCollections above
 
   const activeServer =
     nav.kind === 'server' || nav.kind === 'leaderboard' || (nav.kind === 'squads' && nav.serverId)
@@ -744,44 +770,46 @@ export default function App() {
 
   const contextServer = contextMenu ? servers.find((s) => s.id === contextMenu.serverId) ?? null : null;
   const inviteServer = inviteServerId ? servers.find((s) => s.id === inviteServerId) ?? null : null;
-  const boostServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
+  const boostTargetServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
   const settingsServer = settingsServerId ? servers.find((s) => s.id === settingsServerId) ?? null : null;
 
   // --- Handlers ---
   async function handleLogout() {
-    await apiRequest('/api/auth/logout', { method: 'POST' });
+    await signOutStrike();
     setUser(null);
     setShowUserSettings(false);
     setMessages([]);
   }
 
   async function handleOpenDm(targetUserId: string) {
-    const res = await apiRequest<{ thread: DmThread }>('/api/dms', {
-      method: 'POST',
-      body: JSON.stringify({ userId: targetUserId }),
-    });
-    setDmThreads((prev) =>
-      prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]
-    );
-    setNav({ kind: 'dm', threadId: res.thread.id });
+    if (!user) return;
+    const thread = await openOrCreateDmThread(user.id, targetUserId, dmThreads);
+    setDmThreads((prev) => (prev.some((t) => t.id === thread.id) ? prev : [thread, ...prev]));
+    setNav({ kind: 'dm', threadId: thread.id });
   }
 
   async function handleSendMessage(
     content: string,
     gifId?: string | null,
-    imageUrl?: string | null
+    imageUrl?: string | null,
+    attachment?: MessageAttachment | null
   ) {
-    if (nav.kind !== 'server' && nav.kind !== 'dm') return;
+    if (!user || (nav.kind !== 'server' && nav.kind !== 'dm')) return;
     const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const serverId = nav.kind === 'server' ? nav.serverId : null;
     const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
     try {
-      const res = await apiRequest<{ message: MessageItem; user: PublicUser }>('/api/messages', {
-        method: 'POST',
-        body: JSON.stringify({ targetType, targetId, content, gifId, imageUrl }),
-      });
-      setMessages((prev) =>
-        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+      const res = await sendMessage(
+        user,
+        targetType,
+        serverId,
+        targetId,
+        content,
+        gifId,
+        imageUrl,
+        attachment
       );
+      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
       setUser(res.user);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to send message.', 'err');
@@ -789,24 +817,47 @@ export default function App() {
   }
 
   async function handleEditMessage(messageId: string, content: string) {
-    const res = await apiRequest<{ message: MessageItem }>(`/api/messages/${messageId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ content }),
-    });
-    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+    if (nav.kind !== 'server' && nav.kind !== 'dm') return;
+    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const serverId = nav.kind === 'server' ? nav.serverId : null;
+    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    await editMessage(targetType, serverId, targetId, messageId, content);
   }
 
   async function handleDeleteMessage(messageId: string) {
-    await apiRequest(`/api/messages/${messageId}`, { method: 'DELETE' });
+    if (nav.kind !== 'server' && nav.kind !== 'dm') return;
+    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const serverId = nav.kind === 'server' ? nav.serverId : null;
+    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    await deleteMessage(targetType, serverId, targetId, messageId);
     setMessages((prev) => prev.filter((m) => m.id !== messageId));
   }
 
   async function handleToggleReaction(messageId: string, emoji: string) {
-    const res = await apiRequest<{ message: MessageItem }>(`/api/messages/${messageId}/react`, {
-      method: 'POST',
-      body: JSON.stringify({ emoji }),
-    });
-    setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+    if (!user || (nav.kind !== 'server' && nav.kind !== 'dm')) return;
+    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const serverId = nav.kind === 'server' ? nav.serverId : null;
+    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    const msg = messages.find((m) => m.id === messageId);
+    if (!msg) return;
+    const updated = await toggleMessageReaction(user.id, targetType, serverId, targetId, msg, emoji);
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
+  }
+
+  async function handleTogglePinMessage(messageId: string) {
+    if (!user || (nav.kind !== 'server' && nav.kind !== 'dm')) return;
+    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
+    const serverId = nav.kind === 'server' ? nav.serverId : null;
+    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    const msg = messages.find((m) => m.id === messageId);
+    if (!msg) return;
+    try {
+      const updated = await togglePinMessage(user.id, targetType, serverId, targetId, msg);
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
+      notify(updated.pinned ? 'Message pinned.' : 'Message unpinned.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update pin.', 'err');
+    }
   }
 
   return (
@@ -857,8 +908,8 @@ export default function App() {
                     serverId: srv.id,
                   });
                 }}
-                style={{ backgroundColor: srv.iconColor }}
-                className={`w-12 h-12 flex items-center justify-center font-display font-extrabold text-sm transition-all cursor-pointer ${
+                style={{ backgroundColor: srv.iconUrl ? 'transparent' : srv.iconColor }}
+                className={`w-12 h-12 flex items-center justify-center font-display font-extrabold text-sm overflow-hidden transition-all cursor-pointer ${
                   srv.iconColor.toLowerCase() === '#ffffff' ? 'text-zinc-950' : 'text-white'
                 } ${
                   active
@@ -867,7 +918,11 @@ export default function App() {
                 }`}
                 title={`${srv.name} (Right-click for Invite, Boost, Settings)`}
               >
-                {srv.icon}
+                {srv.iconUrl ? (
+                  <img src={srv.iconUrl} alt={srv.name} className="w-full h-full object-cover" />
+                ) : (
+                  srv.icon
+                )}
               </button>
             </div>
           );
@@ -910,18 +965,20 @@ export default function App() {
           >
             <Gift className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => setNav({ kind: 'owner' })}
-            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-              nav.kind === 'owner'
-                ? 'bg-[#FF6A00] text-white'
-                : 'bg-[#141418] text-zinc-400 hover:text-[#FF8A33]'
-            }`}
-            title="Owner Panel"
-          >
-            <Crown className="w-4 h-4" />
-          </button>
+          {user.isOwner && (
+            <button
+              type="button"
+              onClick={() => setNav({ kind: 'owner' })}
+              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                nav.kind === 'owner'
+                  ? 'bg-[#FF6A00] text-white'
+                  : 'bg-[#141418] text-zinc-400 hover:text-[#FF8A33]'
+              }`}
+              title="Owner Panel"
+            >
+              <Crown className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </nav>
 
@@ -1001,18 +1058,20 @@ export default function App() {
                   <Zap className="w-4 h-4 text-[#FF6A00]" />
                   <span>Flare</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setNav({ kind: 'owner' })}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                    nav.kind === 'owner'
-                      ? 'bg-[#FF6A00]/15 text-white'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <Crown className="w-4 h-4 text-[#FF6A00]" />
-                  <span>Owner Panel</span>
-                </button>
+                {user.isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => setNav({ kind: 'owner' })}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                      nav.kind === 'owner'
+                        ? 'bg-[#FF6A00]/15 text-white'
+                        : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <Crown className="w-4 h-4 text-[#FF6A00]" />
+                    <span>Owner Panel</span>
+                  </button>
+                )}
               </div>
 
               <div className="px-3 pt-3 border-t border-white/[0.06] flex flex-wrap gap-x-3 gap-y-1.5 text-[11px] text-zinc-500">
@@ -1071,7 +1130,7 @@ export default function App() {
                               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
                           }`}
                         >
-                          <StrikeAvatar user={other} shopItems={shopItems} size="sm" showPresence />
+                          <StrikeAvatar user={other} shopItems={mergedShopItems} size="sm" showPresence />
                           <div className="min-w-0 flex-1">
                             <div className="text-xs font-medium truncate text-white">
                               {other.displayName}
@@ -1184,7 +1243,7 @@ export default function App() {
                               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
                           }`}
                         >
-                          <Hash className={`w-4 h-4 shrink-0 ${active ? 'text-[#FF6A00]' : 'text-zinc-500'}`} />
+                          <ChannelIcon channel={ch} active={active} />
                           <span className="truncate">{ch.name}</span>
                         </button>
                       );
@@ -1208,11 +1267,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await apiRequest<{
-                                voicePresence: Record<string, string[]>;
-                                joined: boolean;
-                              }>(`/api/voice/${ch.id}/toggle`, { method: 'POST' });
-                              setVoicePresence(res.voicePresence);
+                              const res = await toggleVoiceChannel(user.id, activeServer.id, ch.id, voicePresence);
                               notify(res.joined ? `Joined ${ch.name}` : `Left ${ch.name}`);
                             }}
                             className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
@@ -1222,7 +1277,7 @@ export default function App() {
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
-                              <Volume2 className={`w-4 h-4 shrink-0 ${amInRoom ? 'text-[#FF6A00]' : 'text-zinc-500'}`} />
+                              <ChannelIcon channel={ch} active={amInRoom} />
                               <span className="truncate">{ch.name}</span>
                             </span>
                             <span className="flex items-center gap-1.5 shrink-0">
@@ -1260,7 +1315,7 @@ export default function App() {
                                 if (!member) return null;
                                 return (
                                   <div key={uid} className="flex items-center gap-2 text-xs text-zinc-300">
-                                    <StrikeAvatar user={member} shopItems={shopItems} size="xs" />
+                                    <StrikeAvatar user={member} shopItems={mergedShopItems} size="xs" />
                                     <span className="truncate">{member.displayName}</span>
                                   </div>
                                 );
@@ -1283,9 +1338,9 @@ export default function App() {
             onClick={() => setShowUserSettings(true)}
             className="flex items-center gap-2.5 min-w-0 flex-1 text-left px-1.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
-            <StrikeAvatar user={user} shopItems={shopItems} size="sm" showPresence />
+            <StrikeAvatar user={user} shopItems={mergedShopItems} size="sm" showPresence />
             <div className="min-w-0 flex-1">
-              <StrikeName user={user} shopItems={shopItems} showTags={false} className="text-xs" />
+              <StrikeName user={user} shopItems={mergedShopItems} showTags={false} className="text-xs" />
               {user.currentActivity ? (
                 <GameActivityInline activity={user.currentActivity} />
               ) : (
@@ -1313,15 +1368,9 @@ export default function App() {
             currentUser={user}
             users={users}
             friendRequests={friendRequests}
-            shopItems={shopItems}
+            shopItems={mergedShopItems}
             onSendFriendRequest={async (identifier) => {
-              const res = await apiRequest<{ request: FriendRequest; user: PublicUser }>(
-                '/api/friends/request',
-                {
-                  method: 'POST',
-                  body: JSON.stringify({ identifier }),
-                }
-              );
+              const res = await sendFriendRequest(user, identifier, friendRequests);
               setFriendRequests((prev) =>
                 prev.some((r) => r.id === res.request.id) ? prev : [res.request, ...prev]
               );
@@ -1329,15 +1378,9 @@ export default function App() {
               notify('Friend request sent.');
             }}
             onRespondRequest={async (requestId, action) => {
-              const res = await apiRequest<{ request: FriendRequest }>(
-                `/api/friends/${requestId}/respond`,
-                {
-                  method: 'POST',
-                  body: JSON.stringify({ action }),
-                }
-              );
+              const status = await respondToFriendRequest(requestId, action);
               setFriendRequests((prev) =>
-                prev.map((r) => (r.id === requestId ? res.request : r))
+                prev.map((r) => (r.id === requestId ? { ...r, status } : r))
               );
               notify(
                 action === 'accept'
@@ -1356,7 +1399,7 @@ export default function App() {
             currentUser={user}
             users={users}
             servers={servers}
-            shopItems={shopItems}
+            shopItems={mergedShopItems}
             messages={messages}
             loadingMessages={loadingMessages}
             targetType={nav.kind === 'server' ? 'channel' : 'dm'}
@@ -1367,6 +1410,7 @@ export default function App() {
             onEditMessage={handleEditMessage}
             onDeleteMessage={handleDeleteMessage}
             onToggleReaction={handleToggleReaction}
+            onTogglePinMessage={handleTogglePinMessage}
             onOpenInvite={activeServer ? () => setInviteServerId(activeServer.id) : undefined}
             onOpenBoost={activeServer ? () => setBoostServerId(activeServer.id) : undefined}
             onOpenServerSettings={
@@ -1388,22 +1432,7 @@ export default function App() {
               activeServer && activeChannel
                 ? async (input: string) => {
                     try {
-                      const res = await apiRequest<{
-                        message?: MessageItem;
-                        server?: ServerItem;
-                        openBotDashboard?: { serverId: string; botId: string | null };
-                      }>(
-                        `/api/servers/${activeServer.id}/channels/${activeChannel.id}/command`,
-                        {
-                          method: 'POST',
-                          body: JSON.stringify({ input }),
-                        }
-                      );
-                      if (res.server) {
-                        setServers((prev) =>
-                          prev.map((s) => (s.id === res.server!.id ? res.server! : s))
-                        );
-                      }
+                      const res = await runSlashCommand(user, activeServer, activeChannel.id, input);
                       if (res.openBotDashboard) {
                         if (res.openBotDashboard.botId) {
                           setDirectBotDash({
@@ -1415,10 +1444,7 @@ export default function App() {
                         }
                       }
                     } catch (err) {
-                      notify(
-                        err instanceof Error ? err.message : 'Command failed.',
-                        'err'
-                      );
+                      notify(err instanceof Error ? err.message : 'Command failed.', 'err');
                       throw err;
                     }
                   }
@@ -1431,7 +1457,7 @@ export default function App() {
           <LeaderboardView
             server={activeServer}
             currentUser={user}
-            shopItems={shopItems}
+            shopItems={mergedShopItems}
             onStartDm={handleOpenDm}
           />
         )}
@@ -1443,67 +1469,48 @@ export default function App() {
             squads={squads}
             servers={servers}
             activeServer={nav.serverId ? activeServer : null}
-            shopItems={shopItems}
+            shopItems={mergedShopItems}
             onCreateSquad={async (payload) => {
-              const res = await apiRequest<{ squad: SquadItem }>('/api/squads', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-              });
-              setSquads((prev) =>
-                prev.some((s) => s.id === res.squad.id) ? prev : [res.squad, ...prev]
-              );
-              notify(`Posted ${res.squad.game} squad!`);
+              const sq = await createSquad(user, payload);
+              setSquads((prev) => (prev.some((s) => s.id === sq.id) ? prev : [sq, ...prev]));
+              notify(`Posted ${sq.game} squad!`);
             }}
             onJoinSquad={async (sq) => {
-              const res = await apiRequest<{ squad: SquadItem; joined?: boolean; requested?: boolean }>(
-                `/api/squads/${sq.id}/join`,
-                { method: 'POST' }
-              );
+              const res = await joinOrRequestSquad(user, sq);
               setSquads((prev) => prev.map((s) => (s.id === sq.id ? res.squad : s)));
-              if (res.joined) {
-                notify(`Joined ${sq.game} squad!`);
-              } else {
-                notify(`Join request sent to the ${sq.game} squad host!`);
-              }
+              notify(res.joined ? `Joined ${sq.game} squad!` : `Join request sent to the ${sq.game} squad host!`);
             }}
             onCancelRequest={async (squadId) => {
-              const res = await apiRequest<{ squad: SquadItem }>(
-                `/api/squads/${squadId}/requests/cancel`,
-                { method: 'POST' }
-              );
-              setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad : s)));
+              const target = squads.find((s) => s.id === squadId);
+              if (!target) return;
+              const updated = await cancelSquadRequest(user.id, target);
+              setSquads((prev) => prev.map((s) => (s.id === squadId ? updated : s)));
               notify('Join request canceled.');
             }}
             onRespondRequest={async (squadId, targetUserId, action) => {
-              const res = await apiRequest<{ squad: SquadItem }>(
-                `/api/squads/${squadId}/requests/${targetUserId}/respond`,
-                { method: 'POST', body: JSON.stringify({ action }) }
-              );
-              setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad : s)));
+              const target = squads.find((s) => s.id === squadId);
+              if (!target) return;
+              const updated = await respondSquadRequest(target, targetUserId, action);
+              setSquads((prev) => prev.map((s) => (s.id === squadId ? updated : s)));
               notify(action === 'accept' ? 'Player accepted into your squad!' : 'Join request declined.');
             }}
             onKickMember={async (squadId, targetUserId) => {
-              const res = await apiRequest<{ squad: SquadItem }>(
-                `/api/squads/${squadId}/kick/${targetUserId}`,
-                { method: 'POST' }
-              );
-              setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad : s)));
+              const target = squads.find((s) => s.id === squadId);
+              if (!target) return;
+              const updated = await kickSquadMember(target, targetUserId);
+              setSquads((prev) => prev.map((s) => (s.id === squadId ? updated : s)));
               notify('Member kicked from squad.');
             }}
             onLeaveSquad={async (squadId) => {
-              const res = await apiRequest<{ squad?: SquadItem; deleted?: boolean }>(
-                `/api/squads/${squadId}/leave`,
-                { method: 'POST' }
-              );
-              if (res.deleted) {
-                setSquads((prev) => prev.filter((s) => s.id !== squadId));
-              } else if (res.squad) {
-                setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad! : s)));
-              }
+              const target = squads.find((s) => s.id === squadId);
+              if (!target) return;
+              const res = await leaveSquad(user.id, target);
+              if (res.deleted) setSquads((prev) => prev.filter((s) => s.id !== squadId));
+              else if (res.squad) setSquads((prev) => prev.map((s) => (s.id === squadId ? res.squad! : s)));
               notify('Left squad.');
             }}
             onDeleteSquad={async (squadId) => {
-              await apiRequest(`/api/squads/${squadId}`, { method: 'DELETE' });
+              await deleteSquad(squadId);
               setSquads((prev) => prev.filter((s) => s.id !== squadId));
               notify('Squad closed.');
             }}
@@ -1514,25 +1521,21 @@ export default function App() {
         {nav.kind === 'shop' && (
           <ShopView
             currentUser={user}
-            shopItems={shopItems}
+            shopItems={mergedShopItems}
             onBuyItem={async (itemId) => {
               try {
-                const res = await apiRequest<{ user: PublicUser; item: ShopItem }>(
-                  `/api/shop/buy/${itemId}`,
-                  { method: 'POST' }
-                );
-                setUser(res.user);
-                notify(`Purchased ${res.item.name}.`);
+                const item = mergedShopItems.find((i) => i.id === itemId);
+                if (!item) return;
+                const updated = await buyShopItem(user, item);
+                setUser(updated);
+                notify(`Purchased ${item.name}.`);
               } catch (err) {
                 notify(err instanceof Error ? err.message : 'Purchase failed.', 'err');
               }
             }}
             onEquipItem={async (category, itemId) => {
-              const res = await apiRequest<{ user: PublicUser }>('/api/me/equip', {
-                method: 'POST',
-                body: JSON.stringify({ category, itemId }),
-              });
-              setUser(res.user);
+              const updated = await equipUserItem(user, category, itemId);
+              setUser(updated);
               notify(itemId ? 'Equipped to your profile.' : 'Unequipped.');
             }}
           />
@@ -1543,13 +1546,12 @@ export default function App() {
             currentUser={user}
             quests={quests}
             giveaways={giveaways}
-            shopItems={shopItems}
+            shopItems={mergedShopItems}
             onClaimQuest={async (questId) => {
               try {
-                const res = await apiRequest<{ user: PublicUser; reward: number }>(
-                  `/api/quests/${questId}/claim`,
-                  { method: 'POST' }
-                );
+                const quest = quests.find((q) => q.id === questId);
+                if (!quest) return;
+                const res = await claimQuest(user, quest);
                 setUser(res.user);
                 notify(`Claimed +${res.reward} Sparks.`);
               } catch (err) {
@@ -1558,24 +1560,18 @@ export default function App() {
             }}
             onEnterGiveaway={async (giveawayId) => {
               try {
-                const res = await apiRequest<{ giveaway: GiveawayItem }>(
-                  `/api/giveaways/${giveawayId}/enter`,
-                  { method: 'POST' }
-                );
-                setGiveaways((prev) =>
-                  prev.map((g) => (g.id === giveawayId ? res.giveaway : g))
-                );
+                const gw = giveaways.find((g) => g.id === giveawayId);
+                if (!gw) return;
+                const updated = await enterGiveaway(user.id, gw);
+                setGiveaways((prev) => prev.map((g) => (g.id === giveawayId ? updated : g)));
                 notify('Entered giveaway.');
               } catch (err) {
                 notify(err instanceof Error ? err.message : 'Could not enter.', 'err');
               }
             }}
             onSetActivity={async (gameName) => {
-              const res = await apiRequest<{ user: PublicUser }>('/api/me/activity', {
-                method: 'PATCH',
-                body: JSON.stringify({ name: gameName }),
-              });
-              setUser(res.user);
+              const updated = await updateUserActivity(user, gameName);
+              setUser(updated);
               notify(
                 gameName
                   ? `Now tracking ${gameName} playtime!`
@@ -1592,7 +1588,7 @@ export default function App() {
           />
         )}
 
-        {nav.kind === 'owner' && (
+        {nav.kind === 'owner' && user.isOwner && (
           <OwnerPanelView
             currentUser={user}
             users={users}
@@ -1601,13 +1597,8 @@ export default function App() {
             giveaways={giveaways}
             ownerPasscodeConfigured={ownerPasscodeConfigured}
             stats={ownerStats}
-            onClaimOwner={async (passcode) => {
-              const res = await apiRequest<{ user: PublicUser }>('/api/owner/claim', {
-                method: 'POST',
-                body: JSON.stringify({ passcode }),
-              });
-              setUser(res.user);
-              notify('Owner Panel unlocked.');
+            onClaimOwner={async () => {
+              notify('Owner access is managed automatically for the verified project owner email.', 'err');
             }}
             onCreateShopItem={async (data: {
               name: string;
@@ -1618,18 +1609,11 @@ export default function App() {
               visualKey: string;
               playerOnly?: boolean;
             }) => {
-              const res = await apiRequest<{ shopItems: ShopItem[] }>('/api/owner/shop', {
-                method: 'POST',
-                body: JSON.stringify(data),
-              });
-              setShopItems(res.shopItems);
+              await createShopItem(data);
               notify('Shop item published.');
             }}
             onDeleteShopItem={async (itemId) => {
-              const res = await apiRequest<{ shopItems: ShopItem[] }>(`/api/owner/shop/${itemId}`, {
-                method: 'DELETE',
-              });
-              setShopItems(res.shopItems);
+              await deleteShopItem(itemId);
               notify('Shop item removed.');
             }}
             onCreateQuest={async (data: {
@@ -1640,72 +1624,46 @@ export default function App() {
               targetCount: number;
               targetGame?: string;
             }) => {
-              const res = await apiRequest<{ quests: QuestItem[] }>('/api/owner/quests', {
-                method: 'POST',
-                body: JSON.stringify(data),
-              });
-              setQuests(res.quests);
+              await createQuest(data);
               notify('Quest added.');
             }}
             onToggleQuest={async (questId, active) => {
-              const res = await apiRequest<{ quests: QuestItem[] }>(`/api/owner/quests/${questId}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ active }),
-              });
-              setQuests(res.quests);
+              await toggleQuest(questId, active);
               notify(active ? 'Quest reactivated.' : 'Quest ended.');
             }}
             onDeleteQuest={async (questId) => {
-              const res = await apiRequest<{ quests: QuestItem[] }>(`/api/owner/quests/${questId}`, {
-                method: 'DELETE',
-              });
-              setQuests(res.quests);
+              await deleteQuest(questId);
               notify('Quest deleted.');
             }}
             onCreateGiveaway={async (data) => {
-              const res = await apiRequest<{ giveaways: GiveawayItem[] }>('/api/owner/giveaways', {
-                method: 'POST',
-                body: JSON.stringify(data),
-              });
-              setGiveaways(res.giveaways);
+              await createGiveaway(data);
               notify('Giveaway launched.');
             }}
             onDrawGiveaway={async (giveawayId) => {
               try {
-                const res = await apiRequest<{ giveaway: GiveawayItem }>(
-                  `/api/owner/giveaways/${giveawayId}/draw`,
-                  { method: 'POST' }
-                );
-                setGiveaways((prev) =>
-                  prev.map((g) => (g.id === giveawayId ? res.giveaway : g))
-                );
-                notify(`Winner drawn: ${res.giveaway.winnerName}.`);
+                const gw = giveaways.find((g) => g.id === giveawayId);
+                if (!gw) return;
+                const updated = await drawGiveawayWinner(gw, users);
+                setGiveaways((prev) => prev.map((g) => (g.id === giveawayId ? updated : g)));
+                notify(`Winner drawn: ${updated.winnerName}.`);
               } catch (err) {
                 notify(err instanceof Error ? err.message : 'Could not draw winner.', 'err');
               }
             }}
             onDeleteGiveaway={async (giveawayId) => {
-              const res = await apiRequest<{ giveaways: GiveawayItem[] }>(
-                `/api/owner/giveaways/${giveawayId}`,
-                { method: 'DELETE' }
-              );
-              setGiveaways(res.giveaways);
+              await deleteGiveaway(giveawayId);
               notify('Giveaway removed.');
             }}
             onGrantSparks={async (userId, amount) => {
-              await apiRequest('/api/owner/grant-sparks', {
-                method: 'POST',
-                body: JSON.stringify({ userId, amount }),
-              });
+              const target = users.find((u) => u.id === userId);
+              if (!target) return;
+              await grantSparks(target, amount);
               notify(`Updated Sparks by ${amount >= 0 ? `+${amount}` : amount}.`);
             }}
             inquiries={ownerInquiries}
             onDeleteInquiry={async (inquiryId) => {
-              const res = await apiRequest<{ inquiries: ContactInquiry[] }>(
-                `/api/owner/inquiries/${inquiryId}`,
-                { method: 'DELETE' }
-              );
-              setOwnerInquiries(res.inquiries);
+              await deleteInquiry(inquiryId);
+              setOwnerInquiries((prev) => prev.filter((i) => i.id !== inquiryId));
               notify('Inquiry removed.');
             }}
           />
@@ -1798,7 +1756,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiRequest(`/api/servers/${contextServer.id}`, { method: 'DELETE' });
+                    await deleteServer(contextServer.id);
                     setServers((prev) => prev.filter((s) => s.id !== contextServer.id));
                     if (nav.kind === 'server' && nav.serverId === contextServer.id) {
                       setNav({ kind: 'friends' });
@@ -1815,7 +1773,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiRequest(`/api/servers/${contextServer.id}/leave`, { method: 'POST' });
+                    await leaveServer(contextServer, user.id);
                     setServers((prev) => prev.filter((s) => s.id !== contextServer.id));
                     if (nav.kind === 'server' && nav.serverId === contextServer.id) {
                       setNav({ kind: 'friends' });
@@ -1838,23 +1796,17 @@ export default function App() {
       <UserSettingsModal
         open={showUserSettings}
         user={user}
-        shopItems={shopItems}
+        shopItems={mergedShopItems}
         onClose={() => setShowUserSettings(false)}
         onUserUpdated={(updated) => setUser(updated)}
         onSaveProfile={async (updates) => {
-          const res = await apiRequest<{ user: PublicUser }>('/api/me/profile', {
-            method: 'PATCH',
-            body: JSON.stringify(updates),
-          });
-          setUser(res.user);
+          const updated = await updateUserProfile(user, updates);
+          setUser(updated);
           notify('Profile saved.');
         }}
         onEquipItem={async (category, itemId) => {
-          const res = await apiRequest<{ user: PublicUser }>('/api/me/equip', {
-            method: 'POST',
-            body: JSON.stringify({ category, itemId }),
-          });
-          setUser(res.user);
+          const updated = await equipUserItem(user, category, itemId);
+          setUser(updated);
           notify(itemId ? 'Cosmetic equipped.' : 'Cosmetic removed.');
         }}
         onLogout={handleLogout}
@@ -1864,10 +1816,7 @@ export default function App() {
         open={showCreateServer}
         onClose={() => setShowCreateServer(false)}
         onCreate={async (name, description, iconColor) => {
-          const res = await apiRequest<{ server: ServerItem; user: PublicUser }>('/api/servers', {
-            method: 'POST',
-            body: JSON.stringify({ name, description, iconColor }),
-          });
+          const res = await createServer(user, name, description, iconColor);
           setServers((prev) =>
             prev.some((s) => s.id === res.server.id) ? prev : [...prev, res.server]
           );
@@ -1880,13 +1829,7 @@ export default function App() {
           notify(`Created ${res.server.name}.`);
         }}
         onJoin={async (inviteCode) => {
-          const res = await apiRequest<{ server: ServerItem; user: PublicUser }>(
-            '/api/servers/join',
-            {
-              method: 'POST',
-              body: JSON.stringify({ inviteCode }),
-            }
-          );
+          const res = await joinServerByInvite(user, inviteCode);
           setServers((prev) =>
             prev.some((s) => s.id === res.server.id) ? prev : [...prev, res.server]
           );
@@ -1903,29 +1846,24 @@ export default function App() {
       <InviteModal
         server={inviteServer}
         friends={acceptedFriends}
-        shopItems={shopItems}
+        shopItems={mergedShopItems}
         onClose={() => setInviteServerId(null)}
         onInviteFriend={async (serverId, friendId) => {
-          await apiRequest(`/api/servers/${serverId}/invite-friend`, {
-            method: 'POST',
-            body: JSON.stringify({ friendId }),
-          });
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          await inviteFriendToServer(target, friendId);
           notify('Friend invited to server.');
         }}
       />
 
       <BoostModal
-        server={boostServer}
+        server={boostTargetServer}
         user={user}
         onClose={() => setBoostServerId(null)}
         onBoost={async (serverId, useSparks) => {
-          const res = await apiRequest<{ server: ServerItem; user: PublicUser }>(
-            `/api/servers/${serverId}/boost`,
-            {
-              method: 'POST',
-              body: JSON.stringify({ useSparks }),
-            }
-          );
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          const res = await boostServer(target, user, useSparks);
           setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
           setUser(res.user);
           notify(`Boosted ${res.server.name}!`);
@@ -1944,6 +1882,7 @@ export default function App() {
             ? botCatalog.find((b) => b.id === directBotDash.botId) ?? null
             : null
         }
+        currentUser={user}
         canEdit={Boolean(
           directBotDash &&
             servers.some(
@@ -1963,50 +1902,52 @@ export default function App() {
 
       <ServerSettingsModal
         server={settingsServer}
+        currentUser={user}
+        users={users}
         canEdit={Boolean(settingsServer && (settingsServer.ownerId === user.id || user.isOwner))}
         onClose={() => setSettingsServerId(null)}
         onUpdate={async (serverId, payload) => {
-          const res = await apiRequest<{ server: ServerItem }>(`/api/servers/${serverId}`, {
-            method: 'PATCH',
-            body: JSON.stringify(payload),
-          });
-          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+          await updateServer(serverId, payload);
           notify('Server updated.');
         }}
         onServerReplaced={(updated) => {
           setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
         }}
         onNotify={notify}
-        onCreateChannel={async (serverId, name, type, topic) => {
-          const res = await apiRequest<{ server: ServerItem }>(
-            `/api/servers/${serverId}/channels`,
-            {
-              method: 'POST',
-              body: JSON.stringify({ name, type, topic }),
-            }
-          );
-          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+        onCreateChannel={async (serverId, name, type, topic, icon) => {
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          const updated = await createChannel(target, name, type, topic, icon);
+          setServers((prev) => prev.map((s) => (s.id === serverId ? updated : s)));
           notify(`Created channel ${name}.`);
         }}
+        onUpdateChannelIcon={async (serverId, channelId, icon) => {
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          const updated = await updateChannelIcon(target, channelId, icon);
+          setServers((prev) => prev.map((s) => (s.id === serverId ? updated : s)));
+          notify(icon ? 'Channel icon updated.' : 'Channel icon reset to default.');
+        }}
         onDeleteChannel={async (serverId, channelId) => {
-          const res = await apiRequest<{ server: ServerItem }>(
-            `/api/servers/${serverId}/channels/${channelId}`,
-            { method: 'DELETE' }
-          );
-          setServers((prev) => prev.map((s) => (s.id === serverId ? res.server : s)));
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          const updated = await deleteChannel(target, channelId);
+          setServers((prev) => prev.map((s) => (s.id === serverId ? updated : s)));
           if (nav.kind === 'server' && nav.serverId === serverId && nav.channelId === channelId) {
-            setNav({ kind: 'server', serverId, channelId: res.server.channels[0].id });
+            setNav({ kind: 'server', serverId, channelId: updated.channels[0].id });
           }
           notify('Channel removed.');
         }}
         onDeleteServer={async (serverId) => {
-          await apiRequest(`/api/servers/${serverId}`, { method: 'DELETE' });
+          await deleteServer(serverId);
           setServers((prev) => prev.filter((s) => s.id !== serverId));
           setNav({ kind: 'friends' });
           notify('Server deleted.');
         }}
         onLeaveServer={async (serverId) => {
-          await apiRequest(`/api/servers/${serverId}/leave`, { method: 'POST' });
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          await leaveServer(target, user.id);
           setServers((prev) => prev.filter((s) => s.id !== serverId));
           setNav({ kind: 'friends' });
           notify('Left server.');

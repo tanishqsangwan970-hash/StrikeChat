@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, Gift, MessageSquare, ShieldCheck, ShoppingBag, Users, Zap } from 'lucide-react';
+import { ArrowRight, Gift, MessageSquare, ShieldCheck, ShoppingBag, Users, Zap } from 'lucide-react';
 import type { AppBootstrapPayload } from '../types';
-import { apiRequest } from '../lib/api';
 import { STRIKE_IMAGES } from '../lib/assets';
+import { fetchBootstrapData, signInWithGoogle } from '../lib/firestoreStore';
 import { StrikeMark } from './StrikeLogo';
 
 import type { InfoPageKind } from './InfoPages';
@@ -14,32 +14,25 @@ export function AuthView({
   onAuthenticated: (payload: AppBootstrapPayload) => void;
   onOpenPage: (page: InfoPageKind) => void;
 }) {
-  const [mode, setMode] = useState<'signup' | 'login'>('signup');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [username, setUsername] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleGoogleSignIn() {
     setError('');
     setSubmitting(true);
     try {
-      const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-      const body =
-        mode === 'signup'
-          ? { email, password, displayName: displayName.trim() || undefined, username: username.trim() || undefined }
-          : { email, password };
-      const payload = await apiRequest<AppBootstrapPayload>(endpoint, {
-        method: 'POST',
-        body: JSON.stringify(body),
-      });
+      const fbUser = await signInWithGoogle();
+      const payload = await fetchBootstrapData(fbUser);
       onAuthenticated(payload);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      const message = err instanceof Error ? err.message : 'Sign-in failed.';
+      if (message.includes('popup-closed-by-user')) {
+        setError('Sign-in popup was closed. Please try again.');
+      } else if (message.includes('popup-blocked')) {
+        setError('Your browser blocked the sign-in popup. Please allow popups for this site and try again.');
+      } else {
+        setError(message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -73,10 +66,9 @@ export function AuthView({
             Built for your squad. Powered by Sparks.
           </h1>
           <p className="text-base text-zinc-300 leading-relaxed max-w-lg mb-8">
-            Create your StrikeChat ID, customize your avatar, banner, bio, and pronouns, launch servers,
-            send direct messages with emojis and GIFs, shop with Sparks, complete quests, and enter
-            live giveaways. Every message and profile change saves automatically within seconds so
-            your data is always waiting when you return.
+            Sign in once and stay logged in automatically — just like Discord. Every message, DM,
+            friend request, server, profile customization, Sparks balance, and quest saves instantly
+            to the cloud so everything is waiting whenever you return.
           </p>
 
           <div className="grid grid-cols-2 gap-x-8 gap-y-5 pt-6 border-t border-white/10">
@@ -114,7 +106,7 @@ export function AuthView({
         <div className="relative z-10 flex items-center gap-4 text-xs text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[#FF6A00]" />
-            <span>Persistent storage</span>
+            <span>Permanent cloud sync</span>
           </span>
           <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1.5">
@@ -124,7 +116,7 @@ export function AuthView({
         </div>
       </div>
 
-      {/* Right Auth Form */}
+      {/* Right Auth Panel */}
       <div className="lg:col-span-5 flex flex-col justify-center px-6 py-10 sm:px-12 bg-[#09090B]">
         <div className="w-full max-w-md mx-auto">
           <div className="flex lg:hidden items-center gap-3 mb-8">
@@ -134,126 +126,18 @@ export function AuthView({
             </span>
           </div>
 
-          <div className="mb-7">
+          <div className="mb-8">
             <h2 className="font-display text-3xl font-bold tracking-tight text-white">
-              {mode === 'signup' ? 'Create your StrikeChat ID' : 'Welcome back'}
+              Welcome to StrikeChat
             </h2>
-            <p className="text-sm text-zinc-400 mt-1.5">
-              {mode === 'signup'
-                ? 'Sign up with your Gmail or email and a password to start chatting. Everything saves automatically.'
-                : 'Sign in with your Gmail or email and password to pick up right where you left off.'}
+            <p className="text-sm text-zinc-400 mt-2 leading-relaxed">
+              Sign in with Google to create your account or jump right back into your chats. Your
+              login stays saved in this browser across refreshes and days, and every change syncs to
+              the cloud immediately.
             </p>
           </div>
 
-          {/* Segmented Mode Switch */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#141418] border border-white/[0.06] mb-6">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signup');
-                setError('');
-              }}
-              className={`py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-                mode === 'signup'
-                  ? 'bg-[#FF6A00] text-white'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError('');
-              }}
-              className={`py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-                mode === 'login'
-                  ? 'bg-[#FF6A00] text-white'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              Sign In
-            </button>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {mode === 'signup' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-300 mb-1.5" htmlFor="strike-display-name">
-                    Display Name
-                  </label>
-                  <input
-                    id="strike-display-name"
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Alex"
-                    maxLength={48}
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#121216] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00] transition-colors"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-300 mb-1.5" htmlFor="strike-username">
-                    StrikeChat ID
-                  </label>
-                  <input
-                    id="strike-username"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
-                    placeholder="alex.plays"
-                    maxLength={24}
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#121216] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00] transition-colors"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5" htmlFor="strike-email">
-                Gmail / Email Address
-              </label>
-              <input
-                id="strike-email"
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@gmail.com"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[#121216] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00] transition-colors"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5" htmlFor="strike-password">
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  id="strike-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
-                  className="w-full pl-3.5 pr-11 py-2.5 rounded-lg bg-[#121216] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00] transition-colors"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-white transition-colors"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
+          <div className="p-6 rounded-2xl bg-[#121216] border border-white/[0.08] space-y-5">
             {error && (
               <div className="px-3.5 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
                 {error}
@@ -261,26 +145,37 @@ export function AuthView({
             )}
 
             <button
-              type="submit"
+              type="button"
+              onClick={handleGoogleSignIn}
               disabled={submitting}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] disabled:opacity-60 text-white font-semibold text-sm transition-colors cursor-pointer"
+              className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] disabled:opacity-60 text-white font-semibold text-sm transition-colors cursor-pointer"
             >
-              <span>
-                {submitting
-                  ? mode === 'signup'
-                    ? 'Creating account...'
-                    : 'Signing in...'
-                  : mode === 'signup'
-                  ? 'Join StrikeChat'
-                  : 'Sign In to StrikeChat'}
-              </span>
-              {!submitting && <ArrowRight className="w-4 h-4" />}
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.18v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
+                />
+              </svg>
+              <span>{submitting ? 'Signing in...' : 'Continue with Google'}</span>
+              {!submitting && <ArrowRight className="w-4 h-4 ml-auto" />}
             </button>
-          </form>
+
+            <div className="pt-4 border-t border-white/[0.06] space-y-2 text-xs text-zinc-400">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#FF6A00] shrink-0" />
+                <span>Stay signed in across page refreshes and restarts.</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-3.5 h-3.5 text-[#FF6A00] shrink-0" />
+                <span>All accounts, friends, DMs, servers, and messages saved in Firestore.</span>
+              </div>
+            </div>
+          </div>
 
           <p className="mt-6 text-xs text-zinc-500 leading-relaxed">
             New accounts start in <span className="text-zinc-300">StrikeChat HQ</span> with starter
-            Sparks to try the Shop. Signing up with the Owner email unlocks the Owner Panel.
+            Sparks to try the Shop. You can customize your StrikeChat ID, avatar, banner, bio, and
+            pronouns right inside User Settings.
           </p>
 
           <div className="mt-8 pt-5 border-t border-white/[0.08] flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-400">

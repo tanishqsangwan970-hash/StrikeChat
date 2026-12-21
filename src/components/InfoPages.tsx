@@ -12,7 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { STRIKE_IMAGES } from '../lib/assets';
-import { apiRequest } from '../lib/api';
+import { submitContactInquiry } from '../lib/firestoreStore';
 import { SparkIcon, StrikeMark } from './StrikeLogo';
 
 export const STRIKE_OWNER_EMAIL = 'tanishqsangwan970@gmail.com';
@@ -146,10 +146,7 @@ export function ContactUsPage({
     setSent(false);
     setSubmitting(true);
     try {
-      await apiRequest('/api/contact', {
-        method: 'POST',
-        body: JSON.stringify({ name, email, subject, message }),
-      });
+      await submitContactInquiry({ name, email, subject, message });
       setSent(true);
       setSubject('');
       setMessage('');
