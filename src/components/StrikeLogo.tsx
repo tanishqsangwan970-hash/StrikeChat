@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Flame, Sparkles, Zap } from 'lucide-react';
 import type { PublicUser, ShopItem } from '../types';
 import {
@@ -148,8 +148,137 @@ function AvatarDecorationOverlay({
     );
   }
 
+  if (frameKey === 'crimson_fox') {
+    return (
+      <div className="pointer-events-none absolute -inset-[26%] z-10 flex items-center justify-center">
+        <img
+          src={STRIKE_IMAGES.shopCrimsonFox}
+          alt=""
+          className="w-full h-full object-contain rounded-full mix-blend-screen select-none anim-strike-glow"
+          draggable={false}
+        />
+      </div>
+    );
+  }
+
+  if (frameKey === 'obsidian_kitsune') {
+    return (
+      <div className="pointer-events-none absolute -inset-[26%] z-10 flex items-center justify-center">
+        <img
+          src={STRIKE_IMAGES.shopObsidianKitsune}
+          alt=""
+          className="w-full h-full object-contain rounded-full mix-blend-screen select-none anim-strike-glow"
+          draggable={false}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="pointer-events-none absolute -inset-[3px] z-10 rounded-full border-2 border-[#FF6A00] anim-strike-glow" />
+  );
+}
+
+// Discord-style transparent, timed-cycle animated profile effect overlay
+// Plays smoothly for a few seconds, fades out, pauses, then replays automatically.
+export function ProfileEffectOverlay({
+  effectKey,
+  imageUrl,
+  previewMode = false,
+  className = '',
+}: {
+  effectKey?: string | null;
+  imageUrl?: string;
+  previewMode?: boolean;
+  className?: string;
+}) {
+  if (!effectKey && !imageUrl) return null;
+  const cycleCls = previewMode ? 'anim-fx-cycle-preview' : 'anim-fx-cycle';
+  const ghostCls = previewMode ? 'anim-fx-ghost-preview' : 'anim-fx-ghost';
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-0 z-30 overflow-hidden rounded-[inherit] ${className}`}
+    >
+      {/* Subtle transparent artwork reveal using screen blend so underlying UI stays crisp */}
+      {imageUrl && (
+        <img
+          src={imageUrl}
+          alt=""
+          className={`absolute inset-0 w-full h-full object-cover mix-blend-screen opacity-0 ${ghostCls}`}
+          draggable={false}
+        />
+      )}
+
+      {/* Timed transparent animated particles / sweeps */}
+      <div className={`absolute inset-0 opacity-0 ${cycleCls}`}>
+        {effectKey === 'midnight_howl' && (
+          <>
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_18%,rgba(167,139,250,0.38),transparent_58%)] anim-fx-aura" />
+            <div className="absolute inset-0 border border-violet-300/35 rounded-[inherit] shadow-[inset_0_0_28px_rgba(139,92,246,0.35)]" />
+            <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-violet-200/25 to-transparent anim-fx-mist" />
+            <span className="absolute top-[16%] left-[22%] w-1.5 h-1.5 rounded-full bg-white shadow-[0_0_8px_#c4b5fd] anim-strike-twinkle" />
+            <span className="absolute top-[28%] right-[18%] w-2 h-2 rounded-full bg-violet-200 shadow-[0_0_10px_#a78bfa] anim-strike-twinkle" style={{ animationDelay: '0.6s' }} />
+            <span className="absolute bottom-[32%] left-[15%] w-1.5 h-1.5 rounded-full bg-indigo-200 shadow-[0_0_8px_#818cf8] anim-strike-twinkle" style={{ animationDelay: '1.1s' }} />
+            <span className="absolute bottom-[18%] right-[28%] w-1 h-1 rounded-full bg-white anim-strike-twinkle" style={{ animationDelay: '0.3s' }} />
+            <span className="absolute bottom-0 left-[25%] w-16 h-16 rounded-full bg-violet-400/20 blur-xl anim-fx-wisp" />
+            <span className="absolute bottom-0 right-[20%] w-20 h-20 rounded-full bg-indigo-400/20 blur-xl anim-fx-wisp" style={{ animationDelay: '1s' }} />
+          </>
+        )}
+
+        {effectKey === 'ink_steel' && (
+          <>
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_20%,rgba(239,68,68,0.34),transparent_58%)] anim-fx-aura" />
+            <div className="absolute inset-0 border border-red-400/30 rounded-[inherit] shadow-[inset_0_0_26px_rgba(220,38,38,0.28)]" />
+            <div className="absolute -inset-x-10 top-1/2 h-1.5 bg-gradient-to-r from-transparent via-white to-red-400 shadow-[0_0_18px_rgba(239,68,68,0.95)] anim-fx-slash" />
+            <div className="absolute -inset-x-10 top-[44%] h-0.5 bg-gradient-to-r from-transparent via-red-300/90 to-transparent anim-fx-slash" style={{ animationDelay: '0.28s' }} />
+            <span className="absolute bottom-0 left-[14%] w-2 h-2 rotate-45 bg-red-400/80 anim-fx-wisp" />
+            <span className="absolute bottom-0 left-[48%] w-1.5 h-1.5 rotate-45 bg-white/80 anim-fx-wisp" style={{ animationDelay: '0.7s' }} />
+            <span className="absolute bottom-0 right-[18%] w-2.5 h-2.5 rotate-45 bg-red-500/75 anim-fx-wisp" style={{ animationDelay: '1.3s' }} />
+            <span className="absolute bottom-0 right-[40%] w-1.5 h-1.5 rounded-full bg-red-200/80 anim-fx-wisp" style={{ animationDelay: '1.8s' }} />
+          </>
+        )}
+
+        {effectKey === 'trapped_souls' && (
+          <>
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(226,232,240,0.2),rgba(15,23,42,0.18)_65%,rgba(255,255,255,0.14))] anim-fx-aura" />
+            <div className="absolute inset-0 border border-white/30 rounded-[inherit] shadow-[inset_0_0_24px_rgba(226,232,240,0.28)]" />
+            <div className="absolute inset-y-0 w-2/5 bg-gradient-to-r from-transparent via-white/25 to-transparent anim-fx-mist" />
+            <div className="absolute top-[18%] left-[12%] w-[45%] h-px bg-white/75 rotate-[22deg] shadow-[0_0_8px_#fff] anim-fx-crack" />
+            <div className="absolute top-[36%] right-[8%] w-[38%] h-px bg-zinc-200/70 -rotate-[30deg] shadow-[0_0_8px_#e4e4e7] anim-fx-crack" style={{ animationDelay: '0.35s' }} />
+            <div className="absolute bottom-[28%] left-[24%] w-[32%] h-px bg-white/60 rotate-[12deg] anim-fx-crack" style={{ animationDelay: '0.6s' }} />
+            <span className="absolute bottom-0 left-[22%] w-12 h-12 rounded-full bg-white/15 blur-lg anim-fx-wisp" />
+            <span className="absolute bottom-0 right-[25%] w-14 h-14 rounded-full bg-zinc-300/15 blur-lg anim-fx-wisp" style={{ animationDelay: '0.9s' }} />
+          </>
+        )}
+
+        {effectKey === 'phantom_ember' && (
+          <>
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_80%,rgba(45,212,191,0.34),rgba(251,146,60,0.14)_48%,transparent_75%)] anim-fx-aura" />
+            <div className="absolute inset-0 border border-teal-300/35 rounded-[inherit] shadow-[inset_0_0_28px_rgba(45,212,191,0.32)]" />
+            <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-teal-200/20 to-transparent anim-fx-mist" />
+            <span className="absolute bottom-0 left-[12%] w-2 h-2 rounded-full bg-teal-300 shadow-[0_0_10px_#2dd4bf] anim-fx-wisp" />
+            <span className="absolute bottom-0 left-[32%] w-14 h-14 rounded-full bg-teal-400/20 blur-lg anim-fx-wisp" style={{ animationDelay: '0.5s' }} />
+            <span className="absolute bottom-0 left-[54%] w-2 h-2 rounded-full bg-amber-300 shadow-[0_0_10px_#fbbf24] anim-fx-wisp" style={{ animationDelay: '0.9s' }} />
+            <span className="absolute bottom-0 right-[26%] w-16 h-16 rounded-full bg-orange-400/18 blur-lg anim-fx-wisp" style={{ animationDelay: '1.3s' }} />
+            <span className="absolute bottom-0 right-[12%] w-1.5 h-1.5 rounded-full bg-teal-100 shadow-[0_0_8px_#99f6e4] anim-fx-wisp" style={{ animationDelay: '1.7s' }} />
+          </>
+        )}
+
+        {effectKey !== 'midnight_howl' &&
+          effectKey !== 'ink_steel' &&
+          effectKey !== 'trapped_souls' &&
+          effectKey !== 'phantom_ember' && (
+            <>
+              <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_25%,rgba(255,106,0,0.28),transparent_62%)] anim-fx-aura" />
+              <div className="absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/20 to-transparent anim-fx-mist" />
+              <span className="absolute bottom-0 left-[22%] w-1.5 h-1.5 rounded-full bg-[#FF8A33] anim-fx-wisp" />
+              <span className="absolute bottom-0 right-[24%] w-1.5 h-1.5 rounded-full bg-white anim-fx-wisp" style={{ animationDelay: '0.8s' }} />
+            </>
+          )}
+      </div>
+    </div>
   );
 }
 
@@ -170,6 +299,11 @@ export function StrikeAvatar({
 }) {
   const [imgFailed, setImgFailed] = useState(false);
 
+  // Reset image error state whenever avatar URL changes so newly uploaded avatars render immediately
+  useEffect(() => {
+    setImgFailed(false);
+  }, [user.avatar]);
+
   const dims =
     size === 'xs'
       ? 'w-6 h-6 text-[10px]'
@@ -187,14 +321,13 @@ export function StrikeAvatar({
       : shopItems?.find((i) => i.id === user.equippedFrame);
   const frameKey = overrideFrameKey !== undefined ? overrideFrameKey : frameItem?.visualKey;
 
-  const statusColor =
-    user.status === 'dnd'
-      ? 'bg-red-500'
-      : user.status === 'idle'
-      ? 'bg-amber-400'
-      : user.isOnline
-      ? 'bg-[#FF6A00]'
-      : 'bg-zinc-600';
+  const statusColor = !user.isOnline
+    ? 'bg-zinc-600'
+    : user.status === 'dnd'
+    ? 'bg-red-500'
+    : user.status === 'idle'
+    ? 'bg-amber-400'
+    : 'bg-[#FF6A00]';
 
   const dotDims =
     size === 'xl'
@@ -213,9 +346,11 @@ export function StrikeAvatar({
       >
         {user.avatar && !imgFailed ? (
           <img
+            key={user.avatar}
             src={user.avatar}
             alt={`${user.displayName} avatar`}
             referrerPolicy="no-referrer"
+            decoding="async"
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover"
           />

@@ -64,7 +64,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'username', 'displayName', 'avatar', 'banner', 'bio',
-          'pronouns', 'customStatus', 'currentActivity', 'status', 'isOnline',
+          'pronouns', 'customStatus', 'currentActivity', 'status', 'isOnline', 'lastSeenAt',
           'isOwner', 'isPlayer', 'playerSince', 'sparks', 'boostTokens',
           'inventory', 'equippedFrame', 'equippedBannerItem', 'equippedNameEffect',
           'equippedBadge', 'equippedNameplate', 'equippedEffect', 'stats', 'createdAt', 'updatedAt'
@@ -80,6 +80,7 @@ service cloud.firestore {
         data.customStatus is string && data.customStatus.size() <= 80 &&
         data.status in ['online', 'idle', 'dnd', 'invisible'] &&
         data.isOnline is bool &&
+        (data.get('lastSeenAt', null) == null || data.get('lastSeenAt', null) is timestamp) &&
         data.isOwner is bool &&
         data.isPlayer is bool &&
         data.sparks is number && data.sparks >= 0 && data.sparks <= 100000000 &&
@@ -126,7 +127,7 @@ service cloud.firestore {
           'id', 'name', 'description', 'icon', 'iconColor', 'iconUrl', 'banner',
           'bannerColor', 'tag', 'tags', 'ownerId', 'inviteCode', 'boostCount',
           'memberIds', 'channels', 'rules', 'bots', 'botConfigs', 'botStats',
-          'customEmojis', 'stickers', 'soundboard', 'roles', 'isOfficial',
+          'customEmojis', 'stickers', 'soundboard', 'roles', 'memberRoles', 'isOfficial',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -152,6 +153,7 @@ service cloud.firestore {
         (data.get('stickers', []) is list && data.get('stickers', []).size() <= 50) &&
         (data.get('soundboard', []) is list && data.get('soundboard', []).size() <= 50) &&
         (data.get('roles', []) is list && data.get('roles', []).size() <= 30) &&
+        (data.get('memberRoles', {}) is map) &&
         data.isOfficial is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -174,7 +176,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'targetType', 'targetId', 'serverId', 'authorId',
-          'content', 'gifId', 'imageUrl', 'attachment', 'botMeta', 'reactions',
+          'content', 'gifId', 'imageUrl', 'attachment', 'replyTo',
+          'threadParentId', 'threadTitle', 'threadTag',
+          'botMeta', 'reactions',
           'pinned', 'pinnedBy', 'pinnedAt',
           'editedAt', 'createdAt', 'updatedAt'
         ]) &&
@@ -195,6 +199,18 @@ service cloud.firestore {
           data.attachment.size is number && data.attachment.size >= 0 && data.attachment.size <= 1048576 &&
           data.attachment.dataUrl is string && data.attachment.dataUrl.size() > 0 && data.attachment.dataUrl.size() <= 750000
         )) &&
+        (data.get('replyTo', null) == null || (
+          data.replyTo is map &&
+          data.replyTo.keys().hasAll(['id', 'authorId', 'authorName', 'content']) &&
+          data.replyTo.keys().hasOnly(['id', 'authorId', 'authorName', 'content']) &&
+          isValidId(data.replyTo.id) &&
+          isValidId(data.replyTo.authorId) &&
+          data.replyTo.authorName is string && data.replyTo.authorName.size() <= 64 &&
+          data.replyTo.content is string && data.replyTo.content.size() <= 300
+        )) &&
+        isOptionalString(data.get('threadParentId', null), 128) &&
+        isOptionalString(data.get('threadTitle', null), 120) &&
+        isOptionalString(data.get('threadTag', null), 32) &&
         (data.get('botMeta', null) == null || data.get('botMeta', null) is map) &&
         data.reactions is list && data.reactions.size() <= 50 &&
         (data.get('pinned', null) == null || data.get('pinned', null) is bool) &&
@@ -225,6 +241,16 @@ service cloud.firestore {
         data.participantIds.size() == 2 &&
         data.lastMessageAt is timestamp &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTyping(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'channelId', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'displayName', 'channelId', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
+        isValidId(data.channelId) &&
         data.updatedAt is timestamp;
     }
 
@@ -314,11 +340,49 @@ service cloud.firestore {
 
     function isValidVoicePresence(data) {
       return data.keys().hasAll(['channelId', 'serverId', 'userIds', 'updatedAt']) &&
-        data.keys().hasOnly(['channelId', 'serverId', 'userIds', 'updatedAt']) &&
+        data.keys().hasOnly(['channelId', 'serverId', 'userIds', 'voiceStates', 'updatedAt']) &&
         isValidId(data.channelId) &&
         isValidId(data.serverId) &&
         isStringList(data.userIds, 100) &&
+        (data.get('voiceStates', null) == null || data.get('voiceStates', null) is map) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceSignal(data) {
+      return data.keys().hasAll(['id', 'fromUserId', 'toUserId', 'kind', 'payload', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'fromUserId', 'toUserId', 'kind', 'payload', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.fromUserId) &&
+        isValidId(data.toUserId) &&
+        data.fromUserId != data.toUserId &&
+        data.kind in ['offer', 'answer', 'ice'] &&
+        data.payload is string && data.payload.size() > 0 && data.payload.size() <= 40000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserReport(data) {
+      return data.keys().hasAll([
+          'id', 'reporterId', 'reporterName', 'targetUserId', 'targetUserName',
+          'reason', 'details', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'reporterId', 'reporterName', 'targetUserId', 'targetUserName',
+          'messageId', 'messageExcerpt', 'serverId', 'channelId',
+          'reason', 'details', 'status', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.reporterId) &&
+        data.reporterName is string && data.reporterName.size() <= 64 &&
+        isValidId(data.targetUserId) &&
+        data.targetUserName is string && data.targetUserName.size() <= 64 &&
+        isOptionalString(data.get('messageId', null), 128) &&
+        isOptionalString(data.get('messageExcerpt', null), 400) &&
+        isOptionalString(data.get('serverId', null), 128) &&
+        isOptionalString(data.get('channelId', null), 128) &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 80 &&
+        data.details is string && data.details.size() <= 1000 &&
+        data.status in ['open', 'resolved'] &&
+        data.createdAt is timestamp;
     }
 
     function isValidInquiry(data) {
@@ -451,7 +515,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'displayName', 'avatar', 'banner', 'bio',
               'pronouns', 'customStatus', 'currentActivity', 'status',
-              'isOnline', 'sparks', 'boostTokens', 'inventory',
+              'isOnline', 'lastSeenAt', 'sparks', 'boostTokens', 'inventory',
               'equippedFrame', 'equippedBannerItem', 'equippedNameEffect',
               'equippedBadge', 'equippedNameplate', 'equippedEffect', 'stats', 'updatedAt'
             ])
@@ -529,7 +593,7 @@ service cloud.firestore {
               'name', 'description', 'icon', 'iconColor', 'iconUrl', 'banner',
               'bannerColor', 'tag', 'tags', 'inviteCode', 'memberIds', 'channels',
               'rules', 'bots', 'botConfigs', 'botStats', 'customEmojis', 'stickers',
-              'soundboard', 'roles', 'boostCount', 'updatedAt'
+              'soundboard', 'roles', 'memberRoles', 'boostCount', 'updatedAt'
             ])) ||
           // Self-join via invite code or official server
           (incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt']) &&
@@ -610,6 +674,23 @@ service cloud.firestore {
           isValidId(webhookId) &&
           isServerOwner(serverId);
       }
+
+      // Ephemeral Server Channel Typing Indicators
+      match /typing/{typingId} {
+        allow get: if isSignedIn() && isValidId(serverId) && isValidId(typingId) && canAccessServer(serverId);
+        allow list: if isSignedIn() && canAccessServer(serverId);
+        allow create, update: if isVerifiedUser() &&
+          isValidId(serverId) &&
+          isValidId(typingId) &&
+          canAccessServer(serverId) &&
+          isValidTyping(incoming()) &&
+          typingId == incoming().channelId + '_' + request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() &&
+          isValidId(serverId) &&
+          isValidId(typingId) &&
+          (existing().userId == request.auth.uid || isServerOwner(serverId));
+      }
     }
 
     // --- Invite Code Lookups ---
@@ -687,6 +768,26 @@ service cloud.firestore {
           isValidId(threadId) &&
           isValidId(messageId) &&
           (existing().authorId == request.auth.uid || isAdmin());
+      }
+
+      // Ephemeral DM Typing Indicators (Master Gate)
+      match /typing/{userId} {
+        allow get: if isSignedIn() && isValidId(threadId) && isValidId(userId) &&
+          (request.auth.uid in get(/databases/$(database)/documents/dmThreads/$(threadId)).data.participantIds || isAdmin());
+        allow list: if isSignedIn() &&
+          (request.auth.uid in get(/databases/$(database)/documents/dmThreads/$(threadId)).data.participantIds || isAdmin());
+        allow create, update: if isVerifiedUser() &&
+          isValidId(threadId) &&
+          isValidId(userId) &&
+          userId == request.auth.uid &&
+          request.auth.uid in get(/databases/$(database)/documents/dmThreads/$(threadId)).data.participantIds &&
+          isValidTyping(incoming()) &&
+          incoming().channelId == threadId &&
+          incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser() &&
+          isValidId(threadId) &&
+          isValidId(userId) &&
+          (userId == request.auth.uid || isAdmin());
       }
     }
 
@@ -812,7 +913,7 @@ service cloud.firestore {
         (existing().creatorId == request.auth.uid || isAdmin());
     }
 
-    // --- Voice Presence ---
+    // --- Voice Presence & Multi-Person WebRTC Signaling ---
     match /voiceChannels/{channelId} {
       allow get: if isSignedIn() && isValidId(channelId);
       allow list: if isSignedIn();
@@ -822,6 +923,46 @@ service cloud.firestore {
         incoming().channelId == channelId &&
         incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(channelId);
+
+      match /signals/{signalId} {
+        allow get: if isSignedIn() && isValidId(channelId) && isValidId(signalId) &&
+          (existing().fromUserId == request.auth.uid || existing().toUserId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && isValidId(channelId) &&
+          (resource.data.toUserId == request.auth.uid || resource.data.fromUserId == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() &&
+          isValidId(channelId) &&
+          isValidId(signalId) &&
+          isValidVoiceSignal(incoming()) &&
+          incoming().id == signalId &&
+          incoming().fromUserId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser() &&
+          isValidId(channelId) &&
+          isValidId(signalId) &&
+          (existing().fromUserId == request.auth.uid || existing().toUserId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // --- Moderation Reports ---
+    match /reports/{reportId} {
+      allow get: if isAdmin() && isValidId(reportId);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidUserReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(reportId) &&
+        isValidUserReport(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(reportId);
     }
 
     // --- Contact Us Inquiries ---

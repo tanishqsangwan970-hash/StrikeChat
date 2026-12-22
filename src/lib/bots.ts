@@ -310,6 +310,8 @@ export function buildDefaultBotConfig(botDef: BotCatalogItem, server: ServerItem
   return {
     enabled: true,
     logChannelId: suggestBotChannel(server, botDef),
+    scope: 'all',
+    activeChannelIds: [],
     prefix: botDef.prefix,
     commandAccess: 'everyone',
     permissions,

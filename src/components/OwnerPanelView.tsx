@@ -18,6 +18,7 @@ import type {
   ShopCategory,
   ShopItem,
   ShopRarity,
+  UserReport,
 } from '../types';
 import { formatRelativeTime } from '../lib/assets';
 import { SparkIcon, StrikeAvatar } from './StrikeLogo';
@@ -42,6 +43,9 @@ export function OwnerPanelView({
   onGrantSparks,
   inquiries,
   onDeleteInquiry,
+  reports = [],
+  onResolveReport,
+  onDeleteReport,
 }: {
   currentUser: PublicUser;
   users: PublicUser[];
@@ -49,6 +53,9 @@ export function OwnerPanelView({
   quests: QuestItem[];
   giveaways: GiveawayItem[];
   inquiries: ContactInquiry[];
+  reports?: UserReport[];
+  onResolveReport?: (id: string) => Promise<void>;
+  onDeleteReport?: (id: string) => Promise<void>;
   ownerPasscodeConfigured: boolean;
   stats: {
     users: number;
@@ -735,47 +742,123 @@ export function OwnerPanelView({
           )}
 
           {tab === 'inbox' && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="font-display text-2xl font-bold text-white">Contact Us Inbox</h2>
-                <p className="text-sm text-zinc-400 mt-1">
-                  Messages submitted from the StrikeChat Contact Us page.
-                </p>
-              </div>
-              {inquiries.length === 0 ? (
-                <div className="py-12 text-center border border-dashed border-white/10 rounded-xl text-sm text-zinc-500">
-                  No messages yet.
+            <div className="space-y-8">
+              <div className="space-y-4">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-white">
+                    Moderation Reports ({reports.filter((r) => r.status === 'open').length} open)
+                  </h2>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    User and message reports submitted by StrikeChat members.
+                  </p>
                 </div>
-              ) : (
-                <div className="divide-y divide-white/[0.07] border-t border-b border-white/[0.07]">
-                  {inquiries.map((inq) => (
-                    <div key={inq.id} className="py-4 flex items-start justify-between gap-4">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-semibold text-sm text-white">{inq.subject}</span>
-                          <span className="text-xs text-zinc-500 font-mono-tabular">
-                            · {formatRelativeTime(inq.createdAt)}
-                          </span>
+                {reports.length === 0 ? (
+                  <div className="py-8 text-center border border-dashed border-white/10 rounded-xl text-sm text-zinc-500">
+                    No moderation reports submitted yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-white/[0.07] border-t border-b border-white/[0.07]">
+                    {reports.map((rpt) => (
+                      <div key={rpt.id} className="py-4 flex items-start justify-between gap-4">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                rpt.status === 'open'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : 'bg-emerald-500/20 text-emerald-300'
+                              }`}
+                            >
+                              {rpt.status}
+                            </span>
+                            <span className="font-semibold text-sm text-white">{rpt.reason}</span>
+                            <span className="text-xs text-zinc-500 font-mono-tabular">
+                              · {formatRelativeTime(rpt.createdAt)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#FF8A33]">
+                            Target: <span className="font-semibold">{rpt.targetUserName}</span> · Reported by {rpt.reporterName}
+                          </div>
+                          {rpt.messageExcerpt && (
+                            <div className="mt-1.5 px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300">
+                              &ldquo;{rpt.messageExcerpt}&rdquo;
+                            </div>
+                          )}
+                          {rpt.details && (
+                            <p className="text-xs text-zinc-300 leading-relaxed whitespace-pre-wrap pt-1">
+                              {rpt.details}
+                            </p>
+                          )}
                         </div>
-                        <div className="text-xs text-[#FF8A33] font-mono-tabular">
-                          {inq.name} · {inq.email}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {rpt.status === 'open' && onResolveReport && (
+                            <button
+                              type="button"
+                              onClick={() => void onResolveReport(rpt.id)}
+                              className="px-2.5 py-1.5 rounded-md bg-emerald-600/20 hover:bg-emerald-600/40 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                            >
+                              Resolve
+                            </button>
+                          )}
+                          {onDeleteReport && (
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteReport(rpt.id)}
+                              className="p-1.5 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                              title="Delete report"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
-                        <p className="text-sm text-zinc-300 leading-relaxed whitespace-pre-wrap pt-1">
-                          {inq.message}
-                        </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteInquiry(inq.id)}
-                        className="p-1.5 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 cursor-pointer shrink-0"
-                        title="Delete inquiry"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-white">Contact Us Inbox</h2>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    Messages submitted from the StrikeChat Contact Us page.
+                  </p>
                 </div>
-              )}
+                {inquiries.length === 0 ? (
+                  <div className="py-12 text-center border border-dashed border-white/10 rounded-xl text-sm text-zinc-500">
+                    No messages yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-white/[0.07] border-t border-b border-white/[0.07]">
+                    {inquiries.map((inq) => (
+                      <div key={inq.id} className="py-4 flex items-start justify-between gap-4">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-sm text-white">{inq.subject}</span>
+                            <span className="text-xs text-zinc-500 font-mono-tabular">
+                              · {formatRelativeTime(inq.createdAt)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#FF8A33] font-mono-tabular">
+                            {inq.name} · {inq.email}
+                          </div>
+                          <p className="text-sm text-zinc-300 leading-relaxed whitespace-pre-wrap pt-1">
+                            {inq.message}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteInquiry(inq.id)}
+                          className="p-1.5 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 cursor-pointer shrink-0"
+                          title="Delete inquiry"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

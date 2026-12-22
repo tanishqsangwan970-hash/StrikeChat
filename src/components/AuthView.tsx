@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Gift, MessageSquare, ShieldCheck, ShoppingBag, Users, Zap } from 'lucide-react';
+import { ArrowRight, Check, Copy, Gift, MessageSquare, ShieldCheck, ShoppingBag, Users, Zap } from 'lucide-react';
 import type { AppBootstrapPayload } from '../types';
 import { STRIKE_IMAGES } from '../lib/assets';
 import { fetchBootstrapData, signInWithGoogle } from '../lib/firestoreStore';
@@ -16,9 +16,23 @@ export function AuthView({
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  async function handleCopyDomain() {
+    if (!unauthorizedDomain) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomain);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // Clipboard may be blocked in restricted contexts
+    }
+  }
 
   async function handleGoogleSignIn() {
     setError('');
+    setUnauthorizedDomain(null);
     setSubmitting(true);
     try {
       const fbUser = await signInWithGoogle();
@@ -26,12 +40,29 @@ export function AuthView({
       onAuthenticated(payload);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Sign-in failed.';
-      if (message.includes('popup-closed-by-user')) {
+      if (message.includes('unauthorized-domain')) {
+        const host = window.location.hostname;
+        setUnauthorizedDomain(host);
+        setError(
+          `This domain is not authorized for Google sign-in yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+      } else if (message.includes('popup-closed-by-user')) {
         setError('Sign-in popup was closed. Please try again.');
+      } else if (message.includes('cancelled-popup-request')) {
+        setError('Another sign-in window was already opened. Please try again.');
       } else if (message.includes('popup-blocked')) {
         setError('Your browser blocked the sign-in popup. Please allow popups for this site and try again.');
+      } else if (message.includes('operation-not-allowed')) {
+        setError('Google sign-in is disabled in Firebase Authentication. Enable the Google provider in Firebase Console.');
+      } else if (message.includes('network-request-failed')) {
+        setError('Network error during sign-in. Check your connection and try again.');
       } else {
-        setError(message);
+        try {
+          const parsed = JSON.parse(message) as { error?: string };
+          setError(parsed.error || message);
+        } catch {
+          setError(message);
+        }
       }
     } finally {
       setSubmitting(false);
@@ -139,8 +170,23 @@ export function AuthView({
 
           <div className="p-6 rounded-2xl bg-[#121216] border border-white/[0.08] space-y-5">
             {error && (
-              <div className="px-3.5 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
-                {error}
+              <div className="px-3.5 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300 space-y-2">
+                <div>{error}</div>
+                {unauthorizedDomain && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <code className="text-[11px] font-mono text-white/90 bg-black/40 px-2 py-1 rounded truncate">
+                      {unauthorizedDomain}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={handleCopyDomain}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white text-[11px] font-medium shrink-0 cursor-pointer"
+                    >
+                      {copiedDomain ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedDomain ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

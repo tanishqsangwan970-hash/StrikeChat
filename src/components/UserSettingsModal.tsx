@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Check,
@@ -21,6 +21,7 @@ import {
   Smartphone,
   Upload,
   User as UserIcon,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -35,9 +36,10 @@ import {
   updateUserAccount,
   updateUserActivity,
 } from '../lib/firestoreStore';
-import { PRESET_AVATARS, PRESET_BANNERS } from '../lib/assets';
-import { BannerSurface, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
+import { getNameEffectClasses, PRESET_AVATARS, PRESET_BANNERS } from '../lib/assets';
+import { BannerSurface, ProfileEffectOverlay, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
 import { GameActivityCard } from './GameActivityBadge';
+import { playTestSound } from '../lib/soundEffects';
 
 type SettingsTab =
   | 'account'
@@ -62,27 +64,49 @@ const DEFAULT_PREFS: UserPreferences = {
   analyticsOptOut: false,
 };
 
-function readFileAsResizedDataUrl(file: File): Promise<string> {
+function readFileAsResizedDataUrl(
+  file: File,
+  target: 'avatar' | 'banner' = 'avatar'
+): Promise<string> {
+  const maxBytes = target === 'avatar' ? 220_000 : 320_000;
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
+      const raw = String(reader.result || '');
+      // Preserve small animated GIFs directly so GIF avatars keep animating
+      if (file.type === 'image/gif' && raw.length <= maxBytes && raw.startsWith('data:image/gif;base64,')) {
+        resolve(raw);
+        return;
+      }
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const max = 480;
-        const scale = Math.min(1, max / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Could not process image.'));
-          return;
+        const dims = target === 'avatar' ? [420, 340, 260, 200] : [800, 640, 480];
+        const qualities = [0.82, 0.72, 0.62, 0.5];
+        for (const maxDim of dims) {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Could not process image.'));
+            return;
+          }
+          ctx.fillStyle = '#09090B';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          for (const q of qualities) {
+            const out = canvas.toDataURL('image/jpeg', q);
+            if (out.length <= maxBytes) {
+              resolve(out);
+              return;
+            }
+          }
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        reject(new Error('Image is too large even after compression. Try a smaller photo.'));
       };
       img.onerror = () => reject(new Error('Invalid image file.'));
-      img.src = String(reader.result);
+      img.src = raw;
     };
     reader.onerror = () => reject(new Error('Could not read file.'));
     reader.readAsDataURL(file);
@@ -152,15 +176,19 @@ export function UserSettingsModal({
   onSaveProfile,
   onEquipItem,
   onLogout,
+  allUsers = [],
+  onToggleBlock,
 }: {
   open: boolean;
   user: PublicUser;
   shopItems: ShopItem[];
+  allUsers?: PublicUser[];
+  onToggleBlock?: (targetUserId: string) => Promise<void>;
   onClose: () => void;
   onUserUpdated: (updated: PublicUser) => void;
   onSaveProfile: (updates: Partial<PublicUser>) => Promise<void>;
   onEquipItem: (
-    category: 'frame' | 'banner' | 'name_effect' | 'badge',
+    category: 'frame' | 'banner' | 'name_effect' | 'badge' | 'nameplate' | 'effect',
     itemId: string | null
   ) => Promise<void>;
   onLogout: () => Promise<void>;
@@ -209,8 +237,17 @@ export function UserSettingsModal({
   const [gameName, setGameName] = useState(user.currentActivity?.name || '');
   const [activityBusy, setActivityBusy] = useState(false);
 
+  const prevOpenRef = useRef(false);
+  const prevUserIdRef = useRef<string | null>(null);
+
+  // Sync draft editor fields only when modal opens or active user changes,
+  // never on background Firestore snapshots (which would wipe staged avatar uploads).
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    const userChanged = open && prevUserIdRef.current !== user.id;
+    prevOpenRef.current = open;
+    prevUserIdRef.current = user.id;
+    if (!justOpened && !userChanged) return;
     setDisplayName(user.displayName);
     setUsername(user.username);
     setPronouns(user.pronouns);
@@ -251,6 +288,36 @@ export function UserSettingsModal({
       inventory: match('Gift Inventory', 'shop items frames banners badges sparks'),
     };
   }, [searchQuery]);
+
+  const [equipBusyKey, setEquipBusyKey] = useState<string | null>(null);
+
+  const ownedByCategory = useMemo(() => {
+    const byCat = {
+      frame: [] as ShopItem[],
+      banner: [] as ShopItem[],
+      nameplate: [] as ShopItem[],
+      effect: [] as ShopItem[],
+      name_effect: [] as ShopItem[],
+      badge: [] as ShopItem[],
+    };
+    for (const item of shopItems) {
+      if (item.category === 'boost' || item.category === 'bundle') continue;
+      if (!user.isOwner && !user.inventory.includes(item.id)) continue;
+      if (item.category in byCat) {
+        byCat[item.category as keyof typeof byCat].push(item);
+      }
+    }
+    return byCat;
+  }, [shopItems, user.inventory, user.isOwner]);
+
+  const equippedNameplateItem = useMemo(
+    () => shopItems.find((i) => i.id === user.equippedNameplate) ?? null,
+    [shopItems, user.equippedNameplate]
+  );
+  const equippedEffectItem = useMemo(
+    () => shopItems.find((i) => i.id === user.equippedEffect) ?? null,
+    [shopItems, user.equippedEffect]
+  );
 
   if (!open) return null;
 
@@ -339,17 +406,41 @@ export function UserSettingsModal({
     target: 'avatar' | 'banner'
   ) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setProfileError('');
+    setProfileSaved('');
     try {
-      const dataUrl = await readFileAsResizedDataUrl(file);
-      if (target === 'avatar') setAvatar(dataUrl);
-      else setBanner(dataUrl);
+      const dataUrl = await readFileAsResizedDataUrl(file, target);
+      if (target === 'avatar') {
+        setAvatar(dataUrl);
+        setProfileSaved('Avatar ready — click Save Changes to apply it everywhere.');
+      } else {
+        setBanner(dataUrl);
+        setProfileSaved('Banner ready — click Save Changes to apply it everywhere.');
+      }
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : 'Image upload failed.');
     }
   }
 
-  const ownedItems = shopItems.filter((i) => user.inventory.includes(i.id));
+  const ownedItems = shopItems.filter((i) => {
+    const isEquippable = i.category !== 'boost' && i.category !== 'bundle';
+    if (!isEquippable) return false;
+    return user.isOwner || user.inventory.includes(i.id);
+  });
+
+  async function handleEquipCosmetic(
+    category: 'frame' | 'banner' | 'name_effect' | 'badge' | 'nameplate' | 'effect',
+    itemId: string | null
+  ) {
+    setEquipBusyKey(`${category}:${itemId ?? 'none'}`);
+    try {
+      await onEquipItem(category, itemId);
+    } finally {
+      setEquipBusyKey(null);
+    }
+  }
   const previewUser: PublicUser = {
     ...user,
     displayName: displayName || user.displayName,
@@ -1168,6 +1259,54 @@ export function UserSettingsModal({
                         </button>
                       ))}
                     </div>
+
+                    {ownedByCategory.frame.length > 0 && (
+                      <div className="mt-3 pt-3 border-t border-white/[0.06]">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] font-semibold text-zinc-400">
+                            Avatar Decoration / Frame {user.isOwner ? '(Owner Free)' : '(Owned)'}
+                          </span>
+                          {user.equippedFrame && (
+                            <button
+                              type="button"
+                              onClick={() => handleEquipCosmetic('frame', null)}
+                              disabled={equipBusyKey !== null}
+                              className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {ownedByCategory.frame.map((item) => {
+                            const active = user.equippedFrame === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={equipBusyKey !== null}
+                                onClick={() => handleEquipCosmetic('frame', active ? null : item.id)}
+                                className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                                  active
+                                    ? 'bg-[#FF6A00]/15 border-[#FF6A00] text-white'
+                                    : 'bg-[#0D0D11] border-white/10 text-zinc-300 hover:border-white/25'
+                                }`}
+                              >
+                                <div className="shrink-0">
+                                  <StrikeAvatar
+                                    user={previewUser}
+                                    shopItems={shopItems}
+                                    overrideFrameKey={item.visualKey}
+                                    size="xs"
+                                  />
+                                </div>
+                                <span className="text-[11px] font-medium truncate">{item.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -1210,7 +1349,251 @@ export function UserSettingsModal({
                         </button>
                       ))}
                     </div>
+
+                    {ownedByCategory.banner.length > 0 && (
+                      <div className="mt-3 pt-3 border-t border-white/[0.06]">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] font-semibold text-zinc-400">
+                            Shop Banners {user.isOwner ? '(Owner Free)' : '(Owned)'}
+                          </span>
+                          {user.equippedBannerItem && (
+                            <button
+                              type="button"
+                              onClick={() => handleEquipCosmetic('banner', null)}
+                              disabled={equipBusyKey !== null}
+                              className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {ownedByCategory.banner.map((item) => {
+                            const active = user.equippedBannerItem === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={equipBusyKey !== null}
+                                onClick={() => handleEquipCosmetic('banner', active ? null : item.id)}
+                                className={`relative h-12 rounded-lg overflow-hidden border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                                  active
+                                    ? 'border-[#FF6A00]'
+                                    : 'border-white/10 hover:border-white/30'
+                                }`}
+                                title={item.name}
+                              >
+                                <BannerSurface bannerItem={item} heightClass="h-full" />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent flex items-end px-2 pb-1">
+                                  <span className="text-[10px] font-semibold text-white truncate">
+                                    {item.name}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
+
+                  {/* Owned Cosmetics Pickers: Nameplate, Profile Effect, Name Effect, Title */}
+                  {(ownedByCategory.nameplate.length > 0 ||
+                    ownedByCategory.effect.length > 0 ||
+                    ownedByCategory.name_effect.length > 0 ||
+                    ownedByCategory.badge.length > 0) ? (
+                    <div className="pt-4 mt-4 border-t border-white/[0.08] space-y-4">
+                      {ownedByCategory.nameplate.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-xs font-medium text-zinc-300">
+                              Nameplate {user.isOwner ? '(Owner Free)' : '(Owned)'}
+                            </span>
+                            {user.equippedNameplate && (
+                              <button
+                                type="button"
+                                onClick={() => handleEquipCosmetic('nameplate', null)}
+                                disabled={equipBusyKey !== null}
+                                className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {ownedByCategory.nameplate.map((item) => {
+                              const active = user.equippedNameplate === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  disabled={equipBusyKey !== null}
+                                  onClick={() => handleEquipCosmetic('nameplate', active ? null : item.id)}
+                                  className={`relative h-11 rounded-lg overflow-hidden border-2 flex items-center px-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                                    active
+                                      ? 'border-[#FF6A00]'
+                                      : 'border-white/10 hover:border-white/30'
+                                  }`}
+                                >
+                                  {item.imageUrl && (
+                                    <>
+                                      <img
+                                        src={item.imageUrl}
+                                        alt=""
+                                        className="absolute inset-0 w-full h-full object-cover opacity-80"
+                                      />
+                                      <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/45 to-transparent" />
+                                    </>
+                                  )}
+                                  <span className="relative z-10 text-xs font-semibold text-white truncate">
+                                    {item.name}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {ownedByCategory.effect.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-xs font-medium text-zinc-300">
+                              Profile Effect {user.isOwner ? '(Owner Free)' : '(Owned)'}
+                            </span>
+                            {user.equippedEffect && (
+                              <button
+                                type="button"
+                                onClick={() => handleEquipCosmetic('effect', null)}
+                                disabled={equipBusyKey !== null}
+                                className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {ownedByCategory.effect.map((item) => {
+                              const active = user.equippedEffect === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  disabled={equipBusyKey !== null}
+                                  onClick={() => handleEquipCosmetic('effect', active ? null : item.id)}
+                                  className={`relative h-14 rounded-lg overflow-hidden border-2 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                                    active
+                                      ? 'border-[#FF6A00]'
+                                      : 'border-white/10 hover:border-white/30'
+                                  }`}
+                                >
+                                  {item.imageUrl && (
+                                    <img
+                                      src={item.imageUrl}
+                                      alt=""
+                                      className="absolute inset-0 w-full h-full object-cover opacity-85"
+                                    />
+                                  )}
+                                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-between p-1.5">
+                                    <span className="self-end px-1 py-0.5 rounded bg-black/65 border border-white/15 text-[8px] font-mono-tabular uppercase tracking-wider text-zinc-200">
+                                      Loop FX
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-white truncate">
+                                      {item.name}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {ownedByCategory.name_effect.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-xs font-medium text-zinc-300">
+                              Name Effect {user.isOwner ? '(Owner Free)' : '(Owned)'}
+                            </span>
+                            {user.equippedNameEffect && (
+                              <button
+                                type="button"
+                                onClick={() => handleEquipCosmetic('name_effect', null)}
+                                disabled={equipBusyKey !== null}
+                                className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {ownedByCategory.name_effect.map((item) => {
+                              const active = user.equippedNameEffect === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  disabled={equipBusyKey !== null}
+                                  onClick={() => handleEquipCosmetic('name_effect', active ? null : item.id)}
+                                  className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                    active
+                                      ? 'bg-[#FF6A00]/15 border-[#FF6A00]'
+                                      : 'bg-[#0D0D11] border-white/10 hover:border-white/25'
+                                  }`}
+                                >
+                                  <span className={getNameEffectClasses(item.visualKey)}>{item.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {ownedByCategory.badge.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-xs font-medium text-zinc-300">
+                              Profile Title / Badge {user.isOwner ? '(Owner Free)' : '(Owned)'}
+                            </span>
+                            {user.equippedBadge && (
+                              <button
+                                type="button"
+                                onClick={() => handleEquipCosmetic('badge', null)}
+                                disabled={equipBusyKey !== null}
+                                className="text-[11px] text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {ownedByCategory.badge.map((item) => {
+                              const active = user.equippedBadge === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  disabled={equipBusyKey !== null}
+                                  onClick={() => handleEquipCosmetic('badge', active ? null : item.id)}
+                                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                                    active
+                                      ? 'bg-[#FF6A00]/15 border-[#FF6A00] text-white'
+                                      : 'bg-[#0D0D11] border-white/10 text-zinc-300 hover:border-white/25'
+                                  }`}
+                                >
+                                  {item.name} <span className="text-[#FF8A33]">· {item.visualKey}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="pt-3 border-t border-white/[0.06] text-[11px] text-zinc-500">
+                      Frames, shop banners, nameplates, effects, and titles you buy in the Shop will appear here automatically.
+                    </div>
+                  )}
 
                   {profileError && <p className="text-xs text-red-400">{profileError}</p>}
                   {profileSaved && <p className="text-xs text-[#FF8A33]">{profileSaved}</p>}
@@ -1300,7 +1683,14 @@ export function UserSettingsModal({
                 {/* Live Animated Preview */}
                 <div className="lg:col-span-5">
                   <div className="text-xs font-medium text-zinc-400 mb-2">Live Preview</div>
-                  <div className="rounded-xl overflow-hidden bg-[#0D0D11] border border-white/10">
+                  <div className="relative rounded-xl overflow-hidden bg-[#0D0D11] border border-white/10">
+                    {equippedEffectItem && (
+                      <ProfileEffectOverlay
+                        effectKey={equippedEffectItem.visualKey}
+                        imageUrl={equippedEffectItem.imageUrl}
+                        previewMode
+                      />
+                    )}
                     <BannerSurface
                       bannerUrl={banner}
                       bannerItem={shopItems.find((i) => i.id === user.equippedBannerItem)}
@@ -1313,10 +1703,24 @@ export function UserSettingsModal({
                       </div>
                       <div className="mt-3 relative rounded-xl bg-[#141418] border border-white/[0.08] p-3.5 overflow-hidden">
                         <div className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-transparent via-[#FF6A00] to-transparent anim-bio-shimmer" />
-                        <StrikeName user={previewUser} shopItems={shopItems} className="text-lg" />
-                        <div className="text-xs text-zinc-400 mt-0.5">
-                          @{previewUser.username}
-                          {previewUser.pronouns ? ` · ${previewUser.pronouns}` : ''}
+                        <div className="relative rounded-lg px-2 py-1.5 -mx-2 -mt-1 overflow-hidden">
+                          {equippedNameplateItem?.imageUrl && (
+                            <>
+                              <img
+                                src={equippedNameplateItem.imageUrl}
+                                alt=""
+                                className="absolute inset-0 w-full h-full object-cover opacity-75"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/40 to-transparent" />
+                            </>
+                          )}
+                          <div className="relative z-10">
+                            <StrikeName user={previewUser} shopItems={shopItems} className="text-lg" />
+                            <div className="text-xs text-zinc-300 mt-0.5">
+                              @{previewUser.username}
+                              {previewUser.pronouns ? ` · ${previewUser.pronouns}` : ''}
+                            </div>
+                          </div>
                         </div>
                         {previewUser.customStatus && (
                           <p className="mt-2 text-xs text-zinc-300">{previewUser.customStatus}</p>
@@ -1363,6 +1767,49 @@ export function UserSettingsModal({
                     disabled={prefsBusy}
                     onToggle={(v) => updatePreference('analyticsOptOut', v)}
                   />
+                </div>
+                <div className="rounded-xl bg-[#0D0D11] border border-white/[0.08] p-5 space-y-3">
+                  <div>
+                    <h4 className="font-display font-bold text-sm text-white">Blocked Users</h4>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Blocked members&apos; messages are collapsed in channels and you cannot send each other DMs until unblocked.
+                    </p>
+                  </div>
+                  {(prefs.blockedUserIds || []).length === 0 ? (
+                    <div className="text-xs text-zinc-500 py-3">
+                      You have not blocked anyone.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(prefs.blockedUserIds || []).map((blockedId) => {
+                        const target = allUsers.find((u) => u.id === blockedId);
+                        return (
+                          <div
+                            key={blockedId}
+                            className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[#14141A] border border-white/[0.07]"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-white truncate">
+                                {target?.displayName || 'Unknown User'}
+                              </div>
+                              <div className="text-[11px] text-zinc-500 truncate">
+                                @{target?.username || blockedId.slice(0, 8)}
+                              </div>
+                            </div>
+                            {onToggleBlock && (
+                              <button
+                                type="button"
+                                onClick={() => void onToggleBlock(blockedId)}
+                                className="px-2.5 py-1 rounded-md bg-white/[0.08] hover:bg-white/15 text-[11px] font-semibold text-zinc-200 cursor-pointer shrink-0"
+                              >
+                                Unblock
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-start gap-3 p-4 rounded-xl bg-[#0D0D11] border border-white/[0.07] text-xs text-zinc-400 leading-relaxed">
                   <Lock className="w-4 h-4 text-[#FF6A00] shrink-0 mt-0.5" />
@@ -1436,6 +1883,22 @@ export function UserSettingsModal({
                     disabled={prefsBusy}
                     onToggle={(v) => updatePreference('soundEffects', v)}
                   />
+                  <div className="py-3.5 flex items-center justify-between gap-4 border-t border-white/[0.06]">
+                    <div>
+                      <div className="text-sm font-medium text-white">Preview Audio</div>
+                      <div className="text-xs text-zinc-400 mt-0.5">
+                        Test StrikeChat sound effects (messages, mentions, voice, shop, quests).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={playTestSound}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-[#FF6A00] text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Test Sound</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1581,7 +2044,10 @@ export function UserSettingsModal({
                         (item.category === 'frame' && user.equippedFrame === item.id) ||
                         (item.category === 'banner' && user.equippedBannerItem === item.id) ||
                         (item.category === 'name_effect' && user.equippedNameEffect === item.id) ||
-                        (item.category === 'badge' && user.equippedBadge === item.id);
+                        (item.category === 'badge' && user.equippedBadge === item.id) ||
+                        (item.category === 'nameplate' && user.equippedNameplate === item.id) ||
+                        (item.category === 'effect' && user.equippedEffect === item.id);
+                      const isOwned = user.inventory.includes(item.id);
                       return (
                         <div
                           key={item.id}
@@ -1593,23 +2059,30 @@ export function UserSettingsModal({
                             </div>
                             <div className="text-xs text-zinc-500 capitalize">
                               {item.category.replace('_', ' ')}
+                              {item.comingSoon && user.isOwner ? ' · Owner Free' : ''}
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={() =>
                               onEquipItem(
-                                item.category as 'frame' | 'banner' | 'name_effect' | 'badge',
+                                item.category as
+                                  | 'frame'
+                                  | 'banner'
+                                  | 'name_effect'
+                                  | 'badge'
+                                  | 'nameplate'
+                                  | 'effect',
                                 active ? null : item.id
                               )
                             }
-                            className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                            className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer shrink-0 ${
                               active
                                 ? 'bg-white/15 text-white'
                                 : 'bg-[#FF6A00] hover:bg-[#e55f00] text-white'
                             }`}
                           >
-                            {active ? 'Unequip' : 'Equip'}
+                            {active ? 'Unequip' : !isOwned && user.isOwner ? 'Equip Free' : 'Equip'}
                           </button>
                         </div>
                       );

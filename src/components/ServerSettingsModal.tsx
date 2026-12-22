@@ -6,6 +6,7 @@ import {
   Hash,
   KeyRound,
   Link2,
+  Lock,
   Plus,
   RefreshCw,
   Rocket,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {
   BotCatalogItem,
+  Channel,
   PublicUser,
   ServerCustomEmoji,
   ServerItem,
@@ -142,6 +144,7 @@ export function ServerSettingsModal({
   onServerReplaced,
   onCreateChannel,
   onUpdateChannelIcon,
+  onUpdateChannelPermissions,
   onDeleteChannel,
   onDeleteServer,
   onLeaveServer,
@@ -167,6 +170,7 @@ export function ServerSettingsModal({
       stickers: ServerSticker[];
       soundboard: ServerSound[];
       roles: ServerRole[];
+      memberRoles: Record<string, string[]>;
       regenerateInvite: boolean;
     }>
   ) => Promise<void>;
@@ -174,11 +178,16 @@ export function ServerSettingsModal({
   onCreateChannel: (
     serverId: string,
     name: string,
-    type: 'text' | 'voice',
+    type: 'text' | 'voice' | 'forum',
     topic: string,
     icon?: string
   ) => Promise<void>;
   onUpdateChannelIcon?: (serverId: string, channelId: string, icon: string) => Promise<void>;
+  onUpdateChannelPermissions?: (
+    serverId: string,
+    channelId: string,
+    perms: Partial<Pick<Channel, 'isPrivate' | 'everyoneCanView' | 'everyoneCanSend' | 'allowedViewRoleIds' | 'allowedSendRoleIds'>>
+  ) => Promise<void>;
   onDeleteChannel: (serverId: string, channelId: string) => Promise<void>;
   onDeleteServer: (serverId: string) => Promise<void>;
   onLeaveServer: (serverId: string) => Promise<void>;
@@ -201,7 +210,7 @@ export function ServerSettingsModal({
 
   // Channels & Rules
   const [newChName, setNewChName] = useState('');
-  const [newChType, setNewChType] = useState<'text' | 'voice'>('text');
+  const [newChType, setNewChType] = useState<'text' | 'voice' | 'forum'>('text');
   const [newChIcon, setNewChIcon] = useState('');
   const [iconPickerChannelId, setIconPickerChannelId] = useState<string | null>(null);
   const [iconPickerTab, setIconPickerTab] = useState<'icons' | 'emojis'>('icons');
@@ -223,8 +232,10 @@ export function ServerSettingsModal({
   const [newSoundEmoji, setNewSoundEmoji] = useState('📣');
   const [newSoundTone, setNewSoundTone] = useState('horn');
 
-  // Roles
+  // Roles & Channel Permissions
   const [roles, setRoles] = useState<ServerRole[]>(server?.roles || []);
+  const [memberRoles, setMemberRoles] = useState<Record<string, string[]>>(server?.memberRoles || {});
+  const [permChannelId, setPermChannelId] = useState<string | null>(null);
   const [newRoleName, setNewRoleName] = useState('');
   const [newRoleColor, setNewRoleColor] = useState('#FF6A00');
 
@@ -256,10 +267,11 @@ export function ServerSettingsModal({
     setStickers(server.stickers || []);
     setSoundboard(server.soundboard || []);
     setRoles(server.roles || []);
+    setMemberRoles(server.memberRoles || {});
     const firstText = server.channels.find((c) => c.type === 'text')?.id || '';
     setPublishChannelId(firstText);
     setWhChannelId(firstText);
-  }, [server?.id, server?.name, server?.description, server?.iconUrl, server?.iconColor, server?.banner, server?.bannerColor, server?.tag, server?.tags, server?.rules, server?.customEmojis, server?.stickers, server?.soundboard, server?.roles]);
+  }, [server?.id, server?.name, server?.description, server?.iconUrl, server?.iconColor, server?.banner, server?.bannerColor, server?.tag, server?.tags, server?.rules, server?.customEmojis, server?.stickers, server?.soundboard, server?.roles, server?.memberRoles]);
 
   useEffect(() => {
     if (!server) return;
@@ -343,7 +355,7 @@ export function ServerSettingsModal({
       if (res.added) {
         setDashboardSetupMode(true);
         setDashboardBot(res.bot);
-        onNotify(`Choose which channel ${res.bot.name} should work in.`);
+        onNotify(`Choose which channel(s) or Full Server ${res.bot.name} should work in.`);
       } else {
         onNotify(`Removed ${res.bot.name}.`);
       }
@@ -422,9 +434,47 @@ export function ServerSettingsModal({
   const showPreviewCard = tab === 'profile' || tab === 'tag';
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#141418] text-zinc-100 flex overflow-hidden anim-strike-enter">
-      {/* Left Settings Sidebar */}
-      <aside className="w-56 sm:w-64 shrink-0 bg-[#0E0E12] border-r border-white/[0.06] flex flex-col items-end overflow-y-auto py-10 px-4">
+    <div className="fixed inset-0 z-50 bg-[#141418] text-zinc-100 flex flex-col md:flex-row overflow-hidden anim-strike-enter">
+      {/* Mobile Top Bar + Horizontal Tab Strip */}
+      <div className="md:hidden shrink-0 bg-[#0E0E12] border-b border-white/[0.08]">
+        <div className="h-12 px-4 flex items-center justify-between gap-2">
+          <div className="font-display font-bold text-white text-sm truncate">
+            {server.name} · Settings
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg bg-white/[0.07] text-zinc-200 cursor-pointer shrink-0"
+            aria-label="Close server settings"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="flex items-center gap-1 overflow-x-auto px-3 pb-2.5">
+          {navGroups.flatMap((g) => g.items).map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setTab(id);
+                  setEmojiTarget('none');
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                  active ? 'bg-[#FF6A00] text-white' : 'bg-white/[0.05] text-zinc-400'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Left Settings Sidebar (Desktop) */}
+      <aside className="hidden md:flex w-56 lg:w-64 shrink-0 bg-[#0E0E12] border-r border-white/[0.06] flex-col items-end overflow-y-auto py-10 px-4">
         <div className="w-48 space-y-5">
           {navGroups.map((group, gi) => (
             <div key={group.heading} className={gi > 0 ? 'pt-4 border-t border-white/[0.07]' : ''}>
@@ -486,7 +536,7 @@ export function ServerSettingsModal({
       </aside>
 
       {/* Center Content + Live Preview Card + ESC Close */}
-      <div className="flex-1 flex overflow-y-auto px-6 sm:px-10 py-10 gap-10">
+      <div className="flex-1 flex overflow-y-auto px-4 sm:px-8 md:px-10 py-6 md:py-10 gap-8 md:gap-10 min-w-0">
         <div className="flex-1 max-w-2xl min-w-0 space-y-6 pb-16">
           {/* SERVER PROFILE (Matches Discord screenshot) */}
           {tab === 'profile' && (
@@ -791,50 +841,242 @@ export function ServerSettingsModal({
                 <div className="space-y-1.5">
                   {server.channels.map((ch) => {
                     const pickerOpen = iconPickerChannelId === ch.id;
+                    const permsOpen = permChannelId === ch.id;
+                    const isPrivate = Boolean(ch.isPrivate || ch.everyoneCanView === false);
+                    const everyoneReadOnly = ch.everyoneCanSend === false;
                     return (
                       <div
                         key={ch.id}
-                        className="relative flex items-center justify-between px-3 py-2 rounded-lg bg-[#09090B] border border-white/[0.06]"
+                        className="relative rounded-lg bg-[#09090B] border border-white/[0.06]"
                       >
-                        <div className="flex items-center gap-2.5 text-sm text-zinc-200 min-w-0">
-                          {canEdit && onUpdateChannelIcon ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIconPickerChannelId((prev) => (prev === ch.id ? null : ch.id));
-                                setIconPickerTab('icons');
-                              }}
-                              className={`w-8 h-8 rounded-md flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
-                                pickerOpen
-                                  ? 'bg-[#FF6A00]/20 border-[#FF6A00]'
-                                  : 'bg-white/[0.05] border-white/10 hover:border-[#FF6A00]/70 hover:bg-white/[0.09]'
-                              }`}
-                              title="Change channel icon or emoji"
-                            >
-                              <ChannelIcon channel={ch} active={ch.type === 'voice' || Boolean(ch.icon)} />
-                            </button>
-                          ) : (
-                            <span className="w-8 h-8 rounded-md flex items-center justify-center bg-white/[0.03] shrink-0">
-                              <ChannelIcon channel={ch} active={ch.type === 'voice'} />
-                            </span>
-                          )}
-                          <div className="min-w-0">
-                            <div className="truncate font-medium">{ch.name}</div>
-                            <div className="text-[10px] text-zinc-500 capitalize">
-                              {ch.type} channel{ch.icon ? ' · custom icon' : ''}
+                        <div className="flex items-center justify-between gap-2 px-3 py-2">
+                          <div className="flex items-center gap-2.5 text-sm text-zinc-200 min-w-0">
+                            {canEdit && onUpdateChannelIcon ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIconPickerChannelId((prev) => (prev === ch.id ? null : ch.id));
+                                  setIconPickerTab('icons');
+                                }}
+                                className={`w-8 h-8 rounded-md flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
+                                  pickerOpen
+                                    ? 'bg-[#FF6A00]/20 border-[#FF6A00]'
+                                    : 'bg-white/[0.05] border-white/10 hover:border-[#FF6A00]/70 hover:bg-white/[0.09]'
+                                }`}
+                                title="Change channel icon or emoji"
+                              >
+                                <ChannelIcon channel={ch} active={ch.type === 'voice' || Boolean(ch.icon)} />
+                              </button>
+                            ) : (
+                              <span className="w-8 h-8 rounded-md flex items-center justify-center bg-white/[0.03] shrink-0">
+                                <ChannelIcon channel={ch} active={ch.type === 'voice'} />
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="truncate font-medium">{ch.name}</span>
+                                {isPrivate && (
+                                  <Lock className="w-3 h-3 text-[#FF9D52] shrink-0" />
+                                )}
+                              </div>
+                              <div className="text-[10px] text-zinc-500 capitalize">
+                                {ch.type} channel
+                                {isPrivate ? ' · private (staff)' : ''}
+                                {!isPrivate && everyoneReadOnly ? ' · read-only' : ''}
+                              </div>
                             </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {canEdit && onUpdateChannelPermissions && (
+                              <button
+                                type="button"
+                                onClick={() => setPermChannelId((prev) => (prev === ch.id ? null : ch.id))}
+                                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                                  permsOpen
+                                    ? 'bg-[#FF6A00]/20 text-[#FF9D52]'
+                                    : isPrivate || everyoneReadOnly
+                                    ? 'bg-white/[0.07] text-[#FF9D52] hover:bg-white/[0.12]'
+                                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.07]'
+                                }`}
+                                title="Channel permissions (view, send, private staff access)"
+                              >
+                                <Shield className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Perms</span>
+                              </button>
+                            )}
+                            {canEdit && server.channels.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteChannel(server.id, ch.id)}
+                                className="p-1.5 text-zinc-500 hover:text-red-400 cursor-pointer shrink-0"
+                                title="Delete channel"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        {canEdit && server.channels.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteChannel(server.id, ch.id)}
-                            className="p-1.5 text-zinc-500 hover:text-red-400 cursor-pointer shrink-0"
-                            title="Delete channel"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        {/* Inline Channel Permissions Panel */}
+                        {permsOpen && canEdit && onUpdateChannelPermissions && (
+                          <div className="px-3.5 py-3 border-t border-white/[0.07] bg-[#101015] space-y-3 rounded-b-lg">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-semibold text-white">
+                                  #{ch.name} Permissions
+                                </div>
+                                <div className="text-[11px] text-zinc-400">
+                                  Control who can see this channel and send messages. Server owner always has access.
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="space-y-2">
+                              <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[#09090B] border border-white/[0.07] cursor-pointer">
+                                <div>
+                                  <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                                    <Lock className="w-3.5 h-3.5 text-[#FF6A00]" />
+                                    Private Channel (Staff / Selected Roles Only)
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400">
+                                    Hidden from @everyone and members without allowed roles.
+                                  </div>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={isPrivate}
+                                  onChange={(e) => {
+                                    const nextPrivate = e.target.checked;
+                                    void onUpdateChannelPermissions(server.id, ch.id, {
+                                      isPrivate: nextPrivate,
+                                      everyoneCanView: !nextPrivate,
+                                    });
+                                  }}
+                                  className="accent-[#FF6A00] w-4 h-4 shrink-0"
+                                />
+                              </label>
+
+                              <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[#09090B] border border-white/[0.07] cursor-pointer">
+                                <div>
+                                  <div className="text-xs font-semibold text-white">
+                                    @everyone Can Send Messages
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400">
+                                    Turn off for announcement or read-only channels.
+                                  </div>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={ch.everyoneCanSend !== false}
+                                  onChange={(e) =>
+                                    void onUpdateChannelPermissions(server.id, ch.id, {
+                                      everyoneCanSend: e.target.checked,
+                                    })
+                                  }
+                                  className="accent-[#FF6A00] w-4 h-4 shrink-0"
+                                />
+                              </label>
+                            </div>
+
+                            {/* Role-based Overrides */}
+                            <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                                  Role Access Overrides
+                                </div>
+                                {roles.length === 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const staffRole: ServerRole = {
+                                        id: `role_staff_${Date.now()}`,
+                                        name: 'Staff',
+                                        color: '#FF6A00',
+                                        permissions: ['view_channel', 'send_messages', 'manage_messages'],
+                                      };
+                                      const nextRoles = [...roles, staffRole];
+                                      setRoles(nextRoles);
+                                      await onUpdate(server.id, { roles: nextRoles });
+                                      onNotify('Created Staff role! Assign it in Members.');
+                                    }}
+                                    className="px-2 py-1 rounded bg-[#FF6A00]/20 hover:bg-[#FF6A00]/30 text-[10px] font-semibold text-[#FF9D52] cursor-pointer"
+                                  >
+                                    + Create Staff Role
+                                  </button>
+                                )}
+                              </div>
+
+                              {roles.length === 0 ? (
+                                <p className="text-[11px] text-zinc-500">
+                                  No roles yet. Create a Staff role above or in the Roles tab, then assign it to members.
+                                </p>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {roles.map((role) => {
+                                    const viewIds = ch.allowedViewRoleIds || [];
+                                    const sendIds = ch.allowedSendRoleIds || [];
+                                    const canViewRole = viewIds.includes(role.id);
+                                    const canSendRole = sendIds.includes(role.id);
+                                    return (
+                                      <div
+                                        key={role.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/[0.06]"
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <span
+                                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                                            style={{ backgroundColor: role.color }}
+                                          />
+                                          <span className="text-xs font-medium text-white truncate">
+                                            {role.name}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-3 text-[11px] text-zinc-300">
+                                          <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={canViewRole}
+                                              onChange={(e) => {
+                                                const nextView = e.target.checked
+                                                  ? [...new Set([...viewIds, role.id])]
+                                                  : viewIds.filter((id) => id !== role.id);
+                                                void onUpdateChannelPermissions(server.id, ch.id, {
+                                                  allowedViewRoleIds: nextView,
+                                                });
+                                              }}
+                                              className="accent-[#FF6A00]"
+                                            />
+                                            <span>View</span>
+                                          </label>
+                                          <label className="flex items-center gap-1.5 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={canSendRole}
+                                              onChange={(e) => {
+                                                const nextSend = e.target.checked
+                                                  ? [...new Set([...sendIds, role.id])]
+                                                  : sendIds.filter((id) => id !== role.id);
+                                                const nextView = e.target.checked
+                                                  ? [...new Set([...viewIds, role.id])]
+                                                  : viewIds;
+                                                void onUpdateChannelPermissions(server.id, ch.id, {
+                                                  allowedSendRoleIds: nextSend,
+                                                  allowedViewRoleIds: nextView,
+                                                });
+                                              }}
+                                              className="accent-[#FF6A00]"
+                                            />
+                                            <span>Send</span>
+                                          </label>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         )}
 
                         {pickerOpen && canEdit && onUpdateChannelIcon && (
@@ -966,11 +1208,12 @@ export function ServerSettingsModal({
                     </button>
                     <select
                       value={newChType}
-                      onChange={(e) => setNewChType(e.target.value as 'text' | 'voice')}
+                      onChange={(e) => setNewChType(e.target.value as 'text' | 'voice' | 'forum')}
                       className="px-2.5 py-2 rounded-lg bg-[#09090B] border border-white/10 text-xs text-white"
                     >
                       <option value="text">Text</option>
                       <option value="voice">Voice</option>
+                      <option value="forum">Forum</option>
                     </select>
                     <input
                       type="text"
@@ -1445,22 +1688,67 @@ export function ServerSettingsModal({
             </div>
           )}
 
-          {/* MEMBERS */}
+          {/* MEMBERS (with Role Assignment for channel permissions) */}
           {tab === 'members' && (
             <div className="space-y-4">
-              <h2 className="font-display text-2xl font-bold text-white">Members ({membersList.length})</h2>
+              <div>
+                <h2 className="font-display text-2xl font-bold text-white">Members ({membersList.length})</h2>
+                <p className="text-sm text-zinc-400 mt-1">
+                  Assign roles to grant members access to private or read-only channels.
+                </p>
+              </div>
               <div className="rounded-xl bg-[#09090B] border border-white/[0.08] divide-y divide-white/[0.06]">
-                {membersList.map((m) => (
-                  <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-white truncate">{m.displayName}</div>
-                      <div className="text-xs text-zinc-500 font-mono-tabular">@{m.username}</div>
+                {membersList.map((m) => {
+                  const assignedIds = memberRoles[m.id] || [];
+                  const isSrvOwner = m.id === server.ownerId;
+                  return (
+                    <div key={m.id} className="px-4 py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-white truncate">{m.displayName}</div>
+                          <div className="text-xs text-zinc-500 font-mono-tabular">@{m.username}</div>
+                        </div>
+                        <span className="text-xs text-zinc-400 shrink-0">
+                          {isSrvOwner ? 'Owner' : m.isOnline ? 'Online' : 'Offline'}
+                        </span>
+                      </div>
+                      {roles.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {roles.map((role) => {
+                            const hasRole = assignedIds.includes(role.id);
+                            return (
+                              <button
+                                key={role.id}
+                                type="button"
+                                disabled={!canEdit}
+                                onClick={async () => {
+                                  const nextForUser = hasRole
+                                    ? assignedIds.filter((id) => id !== role.id)
+                                    : [...assignedIds, role.id];
+                                  const nextMap = { ...memberRoles, [m.id]: nextForUser };
+                                  setMemberRoles(nextMap);
+                                  await onUpdate(server.id, { memberRoles: nextMap });
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                                  hasRole
+                                    ? 'bg-white/[0.12] border-white/25 text-white'
+                                    : 'bg-transparent border-white/[0.08] text-zinc-500 hover:text-zinc-200'
+                                } ${canEdit ? 'cursor-pointer' : 'opacity-70 cursor-default'}`}
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: role.color }}
+                                />
+                                <span>{role.name}</span>
+                                {hasRole && <Check className="w-3 h-3 text-[#FF8A33]" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                    <span className="text-xs text-zinc-400">
-                      {m.id === server.ownerId ? 'Owner' : m.isOnline ? 'Online' : 'Offline'}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -15,31 +15,52 @@ import {
 } from 'lucide-react';
 import type { PublicUser, ServerItem, ShopItem, UserStatus } from '../types';
 import { PRESET_AVATARS, PRESET_BANNERS } from '../lib/assets';
-import { BannerSurface, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
+import { BannerSurface, ProfileEffectOverlay, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
 
 const SERVER_COLORS = ['#FF6A00', '#EA580C', '#18181B', '#FFFFFF', '#F59E0B', '#DC2626'];
 
-function readFileAsResizedDataUrl(file: File): Promise<string> {
+function readFileAsResizedDataUrl(
+  file: File,
+  target: 'avatar' | 'banner' = 'avatar'
+): Promise<string> {
+  const maxBytes = target === 'avatar' ? 220_000 : 320_000;
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
+      const raw = String(reader.result || '');
+      if (file.type === 'image/gif' && raw.length <= maxBytes && raw.startsWith('data:image/gif;base64,')) {
+        resolve(raw);
+        return;
+      }
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const max = 480;
-        const scale = Math.min(1, max / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Could not process image.'));
-          return;
+        const dims = target === 'avatar' ? [420, 340, 260, 200] : [800, 640, 480];
+        const qualities = [0.82, 0.72, 0.62, 0.5];
+        for (const maxDim of dims) {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Could not process image.'));
+            return;
+          }
+          ctx.fillStyle = '#09090B';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          for (const q of qualities) {
+            const out = canvas.toDataURL('image/jpeg', q);
+            if (out.length <= maxBytes) {
+              resolve(out);
+              return;
+            }
+          }
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        reject(new Error('Image is too large even after compression. Try a smaller photo.'));
       };
       img.onerror = () => reject(new Error('Invalid image file.'));
-      img.src = String(reader.result);
+      img.src = raw;
     };
     reader.onerror = () => reject(new Error('Could not read file.'));
     reader.readAsDataURL(file);
@@ -80,8 +101,15 @@ export function UserSettingsModal({
   const [error, setError] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
+  const prevOpenRef = useRef(false);
+  const prevUserIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !prevOpenRef.current;
+    const userChanged = open && prevUserIdRef.current !== user.id;
+    prevOpenRef.current = open;
+    prevUserIdRef.current = user.id;
+    if (justOpened || userChanged) {
       setDisplayName(user.displayName);
       setUsername(user.username);
       setPronouns(user.pronouns);
@@ -122,9 +150,10 @@ export function UserSettingsModal({
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>, target: 'avatar' | 'banner') {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await readFileAsResizedDataUrl(file);
+      const dataUrl = await readFileAsResizedDataUrl(file, target);
       if (target === 'avatar') setAvatar(dataUrl);
       else setBanner(dataUrl);
     } catch (err) {
@@ -393,7 +422,17 @@ export function UserSettingsModal({
                 {/* Live Preview */}
                 <div className="lg:col-span-5">
                   <div className="text-xs font-medium text-zinc-400 mb-2">Live Preview</div>
-                  <div className="rounded-xl overflow-hidden bg-[#141419] border border-white/10">
+                  <div className="relative rounded-xl overflow-hidden bg-[#141419] border border-white/10">
+                    {(() => {
+                      const effectItem = shopItems.find((i) => i.id === user.equippedEffect);
+                      return effectItem ? (
+                        <ProfileEffectOverlay
+                          effectKey={effectItem.visualKey}
+                          imageUrl={effectItem.imageUrl}
+                          previewMode
+                        />
+                      ) : null;
+                    })()}
                     <BannerSurface
                       bannerUrl={banner}
                       bannerItem={shopItems.find((i) => i.id === user.equippedBannerItem)}

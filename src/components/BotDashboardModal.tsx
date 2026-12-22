@@ -174,7 +174,7 @@ export function BotDashboardModal({
       setConfig(res.server.botConfigs?.[bot.id] || updatedCfg);
       onNotify(
         res.deployedChannelName
-          ? `${bot.name} saved & panel published to #${res.deployedChannelName}!`
+          ? `${bot.name} saved & published to ${res.deployedChannelName}!`
           : `Saved ${bot.name} dashboard settings!`
       );
       if (isSetupMode) onClose();
@@ -183,6 +183,22 @@ export function BotDashboardModal({
     } finally {
       setSaving(false);
     }
+  }
+
+  function toggleActiveChannel(chId: string) {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const cur = Array.isArray(prev.activeChannelIds) ? prev.activeChannelIds : [];
+      const exists = cur.includes(chId);
+      const next = exists ? cur.filter((id) => id !== chId) : [...cur, chId];
+      const nextLog = next.includes(prev.logChannelId) ? prev.logChannelId : (next[0] || prev.logChannelId);
+      return {
+        ...prev,
+        scope: 'selected',
+        activeChannelIds: next,
+        logChannelId: nextLog,
+      };
+    });
   }
 
   async function handlePublishPanel(kind: PublishPanelKind, customArg?: string) {
@@ -334,28 +350,77 @@ export function BotDashboardModal({
               </div>
             </div>
 
-            {/* Channel Picker for Live Panel Publishing */}
-            <div className="px-4 py-3 border-b border-white/[0.06]">
-              <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500 mb-1.5">
-                <Hash className="w-3 h-3" />
-                <span>Target Channel</span>
-              </label>
-              <select
-                value={targetChannelId}
-                onChange={(e) => {
-                  setTargetChannelId(e.target.value);
-                  setConfig((prev) =>
-                    prev ? { ...prev, logChannelId: e.target.value } : prev
-                  );
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#14141A] border border-white/10 text-xs text-white focus:outline-none focus:border-[#FF6A00]"
-              >
-                {textChannels.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    #{c.name}
-                  </option>
-                ))}
-              </select>
+            {/* Channel Scope Picker (Full Server or Multi-Channel) */}
+            <div className="px-4 py-3 border-b border-white/[0.06] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                  <Hash className="w-3 h-3" />
+                  <span>Where Bot Works</span>
+                </label>
+                <span className="text-[10px] font-mono-tabular text-[#FF9D52]">
+                  {config.scope === 'selected'
+                    ? `${(config.activeChannelIds || []).length} ch`
+                    : 'All'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  onClick={() =>
+                    setConfig((prev) => (prev ? { ...prev, scope: 'all' } : prev))
+                  }
+                  className={`px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                    config.scope !== 'selected'
+                      ? 'bg-[#FF6A00] text-white'
+                      : 'bg-[#14141A] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Full Server
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEdit}
+                  onClick={() =>
+                    setConfig((prev) => {
+                      if (!prev) return prev;
+                      const initial =
+                        prev.activeChannelIds && prev.activeChannelIds.length > 0
+                          ? prev.activeChannelIds
+                          : targetChannelId
+                          ? [targetChannelId]
+                          : [];
+                      return { ...prev, scope: 'selected', activeChannelIds: initial };
+                    })
+                  }
+                  className={`px-2 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                    config.scope === 'selected'
+                      ? 'bg-[#FF6A00] text-white'
+                      : 'bg-[#14141A] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Pick Channels
+                </button>
+              </div>
+              <div>
+                <div className="text-[10px] text-zinc-500 mb-1">Primary / Log Channel</div>
+                <select
+                  value={targetChannelId}
+                  onChange={(e) => {
+                    setTargetChannelId(e.target.value);
+                    setConfig((prev) =>
+                      prev ? { ...prev, logChannelId: e.target.value } : prev
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#14141A] border border-white/10 text-xs text-white focus:outline-none focus:border-[#FF6A00]"
+                >
+                  {textChannels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      #{c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {/* Module Links */}
@@ -393,13 +458,12 @@ export function BotDashboardModal({
               )}
 
               {isSetupMode && activeMod === 'overview' && (
-                <div className="p-4 rounded-xl bg-[#FF6A00]/15 border border-[#FF6A00]/40 space-y-1">
+                <div className="p-4 rounded-xl bg-[#FF6A00]/15 border border-[#FF6A00]/45 space-y-1.5">
                   <div className="text-sm font-bold text-white">
-                    Welcome to the {bot.name} Dashboard!
+                    Step 1: Choose where {bot.name} should work automatically
                   </div>
                   <p className="text-xs text-zinc-200 leading-relaxed">
-                    Pick a channel in the left bar, customize your panels/modules below, then click{' '}
-                    <strong>Save &amp; Publish Panel</strong> to launch {bot.name} live in chat.
+                    Run {bot.name} across your <strong>Full Server</strong> or pick one or more specific channels below (e.g., multiple welcome channels or mod channels). You can change this anytime.
                   </p>
                 </div>
               )}
@@ -412,6 +476,90 @@ export function BotDashboardModal({
                       {bot.name} Overview
                     </h2>
                     <p className="text-sm text-zinc-400 mt-1">{bot.description}</p>
+                  </div>
+
+                  {/* Multi-channel / Full-Server Automatic Assignment Card */}
+                  <div className="p-4 rounded-xl bg-[#14141A] border border-white/[0.1] space-y-3">
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div>
+                        <div className="text-sm font-bold text-white">
+                          Active Channels (Auto-Run Scope)
+                        </div>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          {config.scope === 'selected'
+                            ? `Working automatically in ${(config.activeChannelIds || []).length} selected channel(s).`
+                            : `Working automatically across the full server (${textChannels.length} text channels).`}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onClick={() =>
+                            setConfig((prev) => (prev ? { ...prev, scope: 'all' } : prev))
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                            config.scope !== 'selected'
+                              ? 'bg-[#FF6A00] text-white'
+                              : 'bg-white/[0.06] text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          Full Server (All)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onClick={() =>
+                            setConfig((prev) => {
+                              if (!prev) return prev;
+                              const nextIds =
+                                prev.activeChannelIds && prev.activeChannelIds.length > 0
+                                  ? prev.activeChannelIds
+                                  : targetChannelId
+                                  ? [targetChannelId]
+                                  : textChannels[0]
+                                  ? [textChannels[0].id]
+                                  : [];
+                              return { ...prev, scope: 'selected', activeChannelIds: nextIds };
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                            config.scope === 'selected'
+                              ? 'bg-[#FF6A00] text-white'
+                              : 'bg-white/[0.06] text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          Select Channels
+                        </button>
+                      </div>
+                    </div>
+
+                    {config.scope === 'selected' && (
+                      <div className="pt-2 border-t border-white/[0.06] grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                        {textChannels.map((ch) => {
+                          const checked = (config.activeChannelIds || []).includes(ch.id);
+                          return (
+                            <label
+                              key={ch.id}
+                              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-[#FF6A00]/15 border-[#FF6A00]/60 text-white'
+                                  : 'bg-[#0D0D11] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!canEdit}
+                                checked={checked}
+                                onChange={() => toggleActiveChannel(ch.id)}
+                                className="accent-[#FF6A00] rounded"
+                              />
+                              <span className="truncate">#{ch.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -442,7 +590,7 @@ export function BotDashboardModal({
 
                   <ToggleRow
                     title={`Enable ${bot.name} on ${server.name}`}
-                    desc={`When enabled, ${bot.name} responds to slash commands, auto-moderation, XP leveling, and custom commands automatically.`}
+                    desc={`When enabled, ${bot.name} runs automatically (welcome/goodbye messages, auto-moderation, slowmode, XP leveling, and custom commands) across your selected scope.`}
                     checked={config.enabled}
                     disabled={!canEdit}
                     onToggle={() =>
@@ -1035,6 +1183,64 @@ export function BotDashboardModal({
                     <p className="text-[11px] text-zinc-500 mt-1">
                       Placeholders: <code>{'{user}'}</code>, <code>{'{server}'}</code>, <code>{'{members}'}</code>
                     </p>
+                  </div>
+                  <div className="pt-3 border-t border-white/[0.07] space-y-3">
+                    <ToggleRow
+                      title="Enable Automatic Goodbye Messages"
+                      desc="Post a farewell card automatically when a member leaves the server."
+                      checked={Boolean(s.goodbyeEnabled)}
+                      disabled={!canEdit}
+                      onToggle={() => patchSetting('goodbyeEnabled', !s.goodbyeEnabled)}
+                    />
+                    {s.goodbyeEnabled && (
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-300 mb-1">
+                          Goodbye Message
+                        </label>
+                        <textarea
+                          disabled={!canEdit}
+                          rows={2}
+                          value={s.goodbyeMessage || '{user} has left {server}. See you next time!'}
+                          onChange={(e) => patchSetting('goodbyeMessage', e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-[#14141A] border border-white/10 text-xs text-white focus:outline-none focus:border-[#FF6A00] resize-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#14141A] border border-white/[0.08] space-y-2">
+                    <div className="text-xs font-semibold text-white">
+                      Welcome / Goodbye Channels (Select one or more)
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      Automatically fires in every checked channel when someone joins or leaves.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-1">
+                      {textChannels.map((ch) => {
+                        const checked =
+                          config.scope === 'selected'
+                            ? (config.activeChannelIds || []).includes(ch.id)
+                            : ch.id === selectedChannel?.id;
+                        return (
+                          <label
+                            key={ch.id}
+                            className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
+                              checked
+                                ? 'bg-[#FF6A00]/15 border-[#FF6A00]/60 text-white'
+                                : 'bg-[#0D0D11] border-white/[0.07] text-zinc-400'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!canEdit}
+                              checked={checked}
+                              onChange={() => toggleActiveChannel(ch.id)}
+                              className="accent-[#FF6A00]"
+                            />
+                            <span className="truncate">#{ch.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -1672,6 +1878,8 @@ export function BotDashboardModal({
                     >
                       {saving
                         ? 'Publishing...'
+                        : config.scope === 'selected' && (config.activeChannelIds || []).length > 1
+                        ? `Save & Publish to ${(config.activeChannelIds || []).length} Channels`
                         : `Save & Publish Panel to #${selectedChannel?.name || 'channel'}`}
                     </button>
                   </>

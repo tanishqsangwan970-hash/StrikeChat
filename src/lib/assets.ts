@@ -4,6 +4,12 @@ import shopAuroraFox from '../assets/images/shop_aurora_fox_1797853916976.jpg';
 import shopInkSteel from '../assets/images/shop_ink_steel_1797853917440.jpg';
 import shopDarkMoon from '../assets/images/shop_dark_moon_1797853915710.jpg';
 import shopTrappedSouls from '../assets/images/shop_trapped_souls_1797853916430.jpg';
+import shopShadowRaven from '../assets/images/shop_shadow_raven_1797936201394.jpg';
+import shopCrimsonFox from '../assets/images/shop_crimson_fox_1797936201577.jpg';
+import shopFrostWolf from '../assets/images/shop_frost_wolf_1797936204000.jpg';
+import shopLunarEclipse from '../assets/images/shop_lunar_eclipse_1797936203384.jpg';
+import shopPhantomEmber from '../assets/images/shop_phantom_ember_1797936203003.jpg';
+import shopObsidianKitsune from '../assets/images/shop_obsidian_kitsune_1797936201839.jpg';
 import type { ShopItem } from '../types';
 
 export const STRIKE_IMAGES = {
@@ -18,6 +24,12 @@ export const STRIKE_IMAGES = {
   shopInkSteel,
   shopDarkMoon,
   shopTrappedSouls,
+  shopShadowRaven,
+  shopCrimsonFox,
+  shopFrostWolf,
+  shopLunarEclipse,
+  shopPhantomEmber,
+  shopObsidianKitsune,
 } as const;
 
 export const SERVER_BANNER_GRADIENTS: Array<{ id: string; label: string; css: string }> = [
@@ -57,21 +69,24 @@ export const PRESET_BANNERS = [
   { id: 'midnight_howl', label: 'Midnight Howl', url: shopMidnightHowl },
   { id: 'ink_steel', label: 'Of Ink and Steel', url: shopInkSteel },
   { id: 'dark_moon', label: 'Dark Moon', url: shopDarkMoon },
+  { id: 'shadow_raven', label: 'Shadow Raven', url: shopShadowRaven },
+  { id: 'frost_wolf', label: 'Frost Wolf', url: shopFrostWolf },
+  { id: 'lunar_eclipse', label: 'Lunar Eclipse', url: shopLunarEclipse },
 ];
 
-export const SHOP_PRICE_MIN = 99;
-export const SHOP_PRICE_MAX = 1000;
+export const SHOP_PRICE_MIN = 29;
+export const SHOP_PRICE_MAX = 699;
 
 export const SHOP_SPARKS_PRICE_OVERRIDES: Record<string, number> = {
-  item_badge_dayone: 99,
-  item_banner_carbon: 129,
-  item_frame_solar: 149,
-  item_frame_obsidian: 199,
-  item_banner_magma: 229,
-  item_banner_prism: 249,
-  item_name_molten: 279,
-  item_frame_ember: 349,
-  item_frame_whiteout: 499,
+  item_badge_dayone: 49,
+  item_banner_carbon: 69,
+  item_frame_solar: 79,
+  item_frame_obsidian: 99,
+  item_banner_magma: 119,
+  item_banner_prism: 129,
+  item_name_molten: 149,
+  item_frame_ember: 179,
+  item_frame_whiteout: 249,
 };
 
 export function clampShopPrice(price: number): number {
@@ -86,7 +101,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Ethereal full moon with a silhouetted white wolf howling into violet night mist.',
     category: 'effect',
     priceSparks: 0,
-    priceInr: 149,
+    priceInr: 99,
     comingSoon: true,
     rarity: 'epic',
     visualKey: 'midnight_howl',
@@ -98,7 +113,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Glowing violet-eyed wolf nameplate that wraps behind your name across chats and sidebars.',
     category: 'nameplate',
     priceSparks: 0,
-    priceInr: 149,
+    priceInr: 99,
     comingSoon: true,
     rarity: 'epic',
     visualKey: 'spirit_wolf',
@@ -110,7 +125,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Silver-and-obsidian fox spirit decoration with pointed ears and curling rim-lit tail.',
     category: 'frame',
     priceSparks: 0,
-    priceInr: 249,
+    priceInr: 149,
     comingSoon: true,
     rarity: 'legendary',
     visualKey: 'aurora_fox',
@@ -122,7 +137,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Minimalist sumi-e samurai standing beneath a torii gate under a crimson rising sun.',
     category: 'effect',
     priceSparks: 0,
-    priceInr: 199,
+    priceInr: 129,
     comingSoon: true,
     rarity: 'legendary',
     visualKey: 'ink_steel',
@@ -134,10 +149,10 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Includes Midnight Howl effect, Spirit Wolf nameplate, Aurora Fox Noir frame, and Dark Moon banner.',
     category: 'bundle',
     priceSparks: 0,
-    priceInr: 649,
-    originalPriceInr: 755,
+    priceInr: 299,
+    originalPriceInr: 406,
     comingSoon: true,
-    tag: '-14%',
+    tag: '-26%',
     rarity: 'legendary',
     visualKey: 'dark_moon_bundle',
     imageUrl: shopDarkMoon,
@@ -154,7 +169,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Monochrome graphic-novel skeletal hand pressing through frosted dark glass.',
     category: 'effect',
     priceSparks: 0,
-    priceInr: 179,
+    priceInr: 119,
     comingSoon: true,
     tag: 'LIMITED',
     rarity: 'epic',
@@ -167,7 +182,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Swirling teal mist, silhouettes of flying crows, and shattered crystal shards.',
     category: 'banner',
     priceSparks: 0,
-    priceInr: 99,
+    priceInr: 59,
     comingSoon: true,
     rarity: 'epic',
     visualKey: 'dark_moon',
@@ -179,7 +194,7 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Wide sumi-e samurai banner painted with charcoal brush strokes and red sun.',
     category: 'banner',
     priceSparks: 0,
-    priceInr: 99,
+    priceInr: 59,
     comingSoon: true,
     rarity: 'epic',
     visualKey: 'ink_steel',
@@ -191,10 +206,139 @@ export const EXTENDED_SHOP_ITEMS: Array<Omit<ShopItem, 'createdAt'>> = [
     description: 'Adds 1 permanent boost to any Strike server you pick.',
     category: 'boost',
     priceSparks: 0,
-    priceInr: 49,
+    priceInr: 29,
     comingSoon: true,
     rarity: 'rare',
     visualKey: 'boost_token',
+  },
+  // --- 10 New Dark-Fantasy INR Items (₹29–₹199, Coming Soon) ---
+  {
+    id: 'item_badge_night_howler',
+    name: 'Night Howler',
+    description: 'Moonlit pack title displayed next to your name across servers and DMs.',
+    category: 'badge',
+    priceSparks: 0,
+    priceInr: 29,
+    comingSoon: true,
+    rarity: 'common',
+    visualKey: 'HOWLER',
+    tag: 'NEW',
+  },
+  {
+    id: 'item_name_spectral_violet',
+    name: 'Spectral Violet',
+    description: 'Animated indigo, violet, and ice-cyan shimmer flowing across your display name.',
+    category: 'name_effect',
+    priceSparks: 0,
+    priceInr: 49,
+    comingSoon: true,
+    rarity: 'rare',
+    visualKey: 'spectral_violet',
+    tag: 'NEW',
+  },
+  {
+    id: 'item_nameplate_shadow_raven',
+    name: 'Raven Mist',
+    description: 'Spectral indigo feathers and mist sweeping quietly behind your name bar.',
+    category: 'nameplate',
+    priceSparks: 0,
+    priceInr: 79,
+    comingSoon: true,
+    rarity: 'rare',
+    visualKey: 'shadow_raven',
+    imageUrl: shopShadowRaven,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_banner_lunar_eclipse',
+    name: 'Lunar Eclipse',
+    description: 'Total eclipse blazing with a molten amber corona over pitch-black void clouds.',
+    category: 'banner',
+    priceSparks: 0,
+    priceInr: 79,
+    comingSoon: true,
+    rarity: 'rare',
+    visualKey: 'lunar_eclipse',
+    imageUrl: shopLunarEclipse,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_nameplate_frost_wolf',
+    name: 'Frost Fang',
+    description: 'Icy cyan aurora wolf nameplate that highlights your profile in member lists.',
+    category: 'nameplate',
+    priceSparks: 0,
+    priceInr: 99,
+    comingSoon: true,
+    rarity: 'epic',
+    visualKey: 'frost_wolf',
+    imageUrl: shopFrostWolf,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_banner_shadow_raven',
+    name: 'Shadow Raven',
+    description: 'Obsidian raven perched above drifting silver-violet embers in midnight fog.',
+    category: 'banner',
+    priceSparks: 0,
+    priceInr: 99,
+    comingSoon: true,
+    rarity: 'epic',
+    visualKey: 'shadow_raven',
+    imageUrl: shopShadowRaven,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_frame_crimson_fox',
+    name: 'Crimson Fox',
+    description: 'Blazing scarlet kitsune energy ring orbiting your avatar with molten amber sparks.',
+    category: 'frame',
+    priceSparks: 0,
+    priceInr: 149,
+    comingSoon: true,
+    rarity: 'legendary',
+    visualKey: 'crimson_fox',
+    imageUrl: shopCrimsonFox,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_banner_frost_wolf',
+    name: 'Frost Wolf',
+    description: 'Spectral ice wolf standing beneath glowing teal aurora borealis curtains.',
+    category: 'banner',
+    priceSparks: 0,
+    priceInr: 129,
+    comingSoon: true,
+    rarity: 'epic',
+    visualKey: 'frost_wolf',
+    imageUrl: shopFrostWolf,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_effect_phantom_ember',
+    name: 'Phantom Ember',
+    description: 'Ghostly teal and pale ember flame wisps spiraling through sumi-e ink smoke.',
+    category: 'effect',
+    priceSparks: 0,
+    priceInr: 179,
+    comingSoon: true,
+    rarity: 'legendary',
+    visualKey: 'phantom_ember',
+    imageUrl: shopPhantomEmber,
+    tag: 'NEW',
+  },
+  {
+    id: 'item_frame_obsidian_kitsune',
+    name: 'Obsidian Kitsune',
+    description: 'Sumi-e ink and molten gold kitsune halo encircling your avatar in high contrast.',
+    category: 'frame',
+    priceSparks: 0,
+    priceInr: 199,
+    comingSoon: true,
+    rarity: 'legendary',
+    visualKey: 'obsidian_kitsune',
+    imageUrl: shopObsidianKitsune,
+    tag: 'NEW',
   },
 ];
 
@@ -309,6 +453,10 @@ export function getFrameClasses(visualKey?: string | null): string {
       return 'ring-2 ring-white shadow-[0_0_0_3px_#09090b,0_0_0_5px_#f8f8fa,0_0_16px_rgba(255,255,255,0.45)]';
     case 'aurora_fox':
       return 'ring-2 ring-zinc-200 shadow-[0_0_14px_rgba(226,232,240,0.55)]';
+    case 'crimson_fox':
+      return 'ring-2 ring-orange-500 shadow-[0_0_0_2px_#09090b,0_0_14px_rgba(239,68,68,0.75)]';
+    case 'obsidian_kitsune':
+      return 'ring-2 ring-amber-300 shadow-[0_0_0_2px_#09090b,0_0_16px_rgba(251,191,36,0.65)]';
     default:
       return '';
   }
@@ -322,6 +470,8 @@ export function getNameEffectClasses(visualKey?: string | null): string {
       return 'anim-name-platinum drop-shadow-[0_0_8px_rgba(255,255,255,0.28)]';
     case 'molten_gradient':
       return 'anim-name-molten drop-shadow-[0_0_8px_rgba(255,106,0,0.3)]';
+    case 'spectral_violet':
+      return 'anim-name-spectral drop-shadow-[0_0_10px_rgba(167,139,250,0.4)]';
     default:
       return 'text-zinc-100';
   }
@@ -337,6 +487,14 @@ export function getBannerBackgroundStyle(visualKey?: string | null): string {
       return 'bg-[radial-gradient(circle_at_70%_30%,rgba(20,184,166,0.35),transparent_55%),linear-gradient(135deg,#041314_0%,#09090b_60%,#0a1e20_100%)]';
     case 'ink_steel':
       return 'bg-[linear-gradient(135deg,#18181b_0%,#27272a_55%,#3f1212_100%)]';
+    case 'shadow_raven':
+      return 'bg-[radial-gradient(circle_at_75%_30%,rgba(139,92,246,0.38),transparent_55%),linear-gradient(135deg,#09090b_0%,#131022_60%,#07070c_100%)]';
+    case 'frost_wolf':
+      return 'bg-[radial-gradient(circle_at_70%_25%,rgba(34,211,238,0.35),transparent_55%),linear-gradient(135deg,#06131c_0%,#09090b_60%,#0c2029_100%)]';
+    case 'lunar_eclipse':
+      return 'bg-[radial-gradient(circle_at_50%_45%,rgba(249,115,22,0.45),rgba(127,29,29,0.25)_42%,#09090b_72%)]';
+    case 'phantom_ember':
+      return 'bg-[radial-gradient(circle_at_55%_40%,rgba(45,212,191,0.32),rgba(251,146,60,0.16)_45%,#09090b_75%)]';
     default:
       return 'bg-[linear-gradient(135deg,#18181b_0%,#09090b_60%,#2a1406_100%)]';
   }

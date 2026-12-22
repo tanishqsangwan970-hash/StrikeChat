@@ -32,6 +32,7 @@ import type {
   LeaderboardEntry,
   MessageAttachment,
   MessageItem,
+  MessageReplyRef,
   PublicUser,
   QuestActionType,
   QuestItem,
@@ -46,8 +47,12 @@ import type {
   ShopItem,
   ShopRarity,
   SquadItem,
+  TypingUser,
   UserPreferences,
+  UserReport,
   UserStatus,
+  VoicePeerState,
+  VoiceSignalMessage,
 } from '../types';
 import { clampShopPrice, SHOP_SPARKS_PRICE_OVERRIDES } from './assets';
 import { BOT_CATALOG, buildDefaultBotConfig } from './bots';
@@ -56,7 +61,10 @@ import {
   executeSlashCommand,
   getSignaturePanelKind,
   publishBotPanelToChannel,
+  runMemberJoinBotHooks,
+  runMemberLeaveBotHooks,
 } from './botEngine';
+import { getBotPublishChannelIds } from './permissions';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 
 const OWNER_EMAILS = new Set([
@@ -98,11 +106,16 @@ function cleanImageUrl(input: unknown, fallback = ''): string {
   if (typeof input !== 'string') return fallback;
   const trimmed = input.trim();
   if (!trimmed) return '';
-  if (trimmed.length > MAX_IMAGE_LEN) return fallback;
   if (trimmed.startsWith('/src/assets/images/') || trimmed.startsWith('/assets/')) return trimmed;
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
-    return trimmed;
+  if (trimmed.startsWith('data:image/')) {
+    const compact = trimmed.replace(/\s+/g, '');
+    if (compact.length > MAX_IMAGE_LEN) return fallback;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(compact)) {
+      return compact;
+    }
+    return fallback;
   }
+  if (trimmed.length > MAX_IMAGE_LEN) return fallback;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
@@ -127,6 +140,32 @@ async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export const PRESENCE_STALE_MS = 120_000;
+
+export function isUserEffectivelyOnline(
+  user: Pick<PublicUser, 'isOnline' | 'status' | 'lastSeenAt'>,
+  nowMs = Date.now()
+): boolean {
+  if (!user.isOnline || user.status === 'invisible') return false;
+  if (!user.lastSeenAt) return false;
+  const seenMs = Date.parse(user.lastSeenAt);
+  if (!Number.isFinite(seenMs)) return false;
+  return nowMs - seenMs < PRESENCE_STALE_MS;
+}
+
+export async function sendPresenceHeartbeat(uid: string, isOnline: boolean): Promise<void> {
+  if (!uid) return;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      isOnline,
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal background presence ping
+  }
+}
+
 export function defaultPreferences(): UserPreferences {
   return {
     dmFromServerMembers: true,
@@ -136,10 +175,13 @@ export function defaultPreferences(): UserPreferences {
     soundEffects: true,
     showActivityStatus: true,
     analyticsOptOut: false,
+    blockedUserIds: [],
   };
 }
 
 function mapPublicUser(data: Record<string, unknown>, privateData?: Record<string, unknown> | null): PublicUser {
+  const lastSeenRaw = data.lastSeenAt;
+  const lastSeenAt = lastSeenRaw ? tsToIso(lastSeenRaw) : undefined;
   const base: PublicUser = {
     id: String(data.id || ''),
     username: String(data.username || 'striker'),
@@ -152,6 +194,7 @@ function mapPublicUser(data: Record<string, unknown>, privateData?: Record<strin
     currentActivity: (data.currentActivity as PublicUser['currentActivity']) || null,
     status: (data.status as UserStatus) || 'online',
     isOnline: Boolean(data.isOnline) && data.status !== 'invisible',
+    lastSeenAt,
     isOwner: Boolean(data.isOwner),
     isPlayer: Boolean(data.isPlayer),
     playerSince: data.playerSince ? String(data.playerSince) : undefined,
@@ -208,6 +251,10 @@ function mapServer(data: Record<string, unknown>): ServerItem {
     stickers: Array.isArray(data.stickers) ? (data.stickers as ServerSticker[]) : [],
     soundboard: Array.isArray(data.soundboard) ? (data.soundboard as ServerSound[]) : [],
     roles: Array.isArray(data.roles) ? (data.roles as ServerRole[]) : [],
+    memberRoles:
+      data.memberRoles && typeof data.memberRoles === 'object'
+        ? (data.memberRoles as Record<string, string[]>)
+        : {},
     isOfficial: Boolean(data.isOfficial),
     createdAt: tsToIso(data.createdAt),
   };
@@ -223,6 +270,10 @@ function mapMessage(data: Record<string, unknown>): MessageItem {
     gifId: (data.gifId as string | null) ?? null,
     imageUrl: (data.imageUrl as string | null) ?? null,
     attachment: (data.attachment as MessageAttachment | null) ?? null,
+    replyTo: (data.replyTo as MessageReplyRef | null) ?? null,
+    threadParentId: data.threadParentId ? String(data.threadParentId) : null,
+    threadTitle: data.threadTitle ? String(data.threadTitle) : null,
+    threadTag: data.threadTag ? String(data.threadTag) : null,
     botMeta: (data.botMeta as MessageItem['botMeta']) ?? null,
     reactions: Array.isArray(data.reactions) ? (data.reactions as MessageItem['reactions']) : [],
     pinned: Boolean(data.pinned),
@@ -486,7 +537,11 @@ export async function signOutStrike(): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (uid) {
     try {
-      await updateDoc(doc(db, 'users', uid), { isOnline: false, updatedAt: serverTimestamp() });
+      await updateDoc(doc(db, 'users', uid), {
+        isOnline: false,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     } catch {
       // Ignore offline sign-out errors
     }
@@ -533,6 +588,7 @@ export async function ensureUserProfile(fbUser: FirebaseUser): Promise<PublicUse
       currentActivity: null,
       status: 'online',
       isOnline: true,
+      lastSeenAt: serverTimestamp(),
       isOwner: isOwnerEmail,
       isPlayer: false,
       sparks: isOwnerEmail ? 2500 : 600,
@@ -590,6 +646,7 @@ export async function ensureUserProfile(fbUser: FirebaseUser): Promise<PublicUse
     try {
       await updateDoc(userRef, {
         isOnline: existingData.status !== 'invisible',
+        lastSeenAt: serverTimestamp(),
         ...(isOwnerEmail && !existingData.isOwner ? { isOwner: true } : {}),
         updatedAt: serverTimestamp(),
       });
@@ -636,7 +693,19 @@ async function joinOfficialServerIfNeeded(uid: string): Promise<void> {
 }
 
 // --- Bootstrap & Live Listeners ---
+const inFlightBootstraps = new Map<string, Promise<AppBootstrapPayload>>();
+
 export async function fetchBootstrapData(fbUser: FirebaseUser): Promise<AppBootstrapPayload> {
+  const existing = inFlightBootstraps.get(fbUser.uid);
+  if (existing) return existing;
+  const promise = loadBootstrapDataInternal(fbUser).finally(() => {
+    inFlightBootstraps.delete(fbUser.uid);
+  });
+  inFlightBootstraps.set(fbUser.uid, promise);
+  return promise;
+}
+
+async function loadBootstrapDataInternal(fbUser: FirebaseUser): Promise<AppBootstrapPayload> {
   const me = await ensureUserProfile(fbUser);
   const uid = fbUser.uid;
 
@@ -699,6 +768,7 @@ export function subscribeCoreCollections(
     onGiveaways: (gws: GiveawayItem[]) => void;
     onSquads: (squads: SquadItem[]) => void;
     onVoicePresence: (vp: Record<string, string[]>) => void;
+    onVoiceStates?: (vs: Record<string, Record<string, VoicePeerState>>) => void;
   }
 ): () => void {
   const unsubs: Unsubscribe[] = [];
@@ -803,11 +873,18 @@ export function subscribeCoreCollections(
       query(collection(db, 'voiceChannels'), limit(50)),
       (snap) => {
         const map: Record<string, string[]> = {};
+        const statesMap: Record<string, Record<string, VoicePeerState>> = {};
         for (const d of snap.docs) {
           const data = d.data() as Record<string, unknown>;
           map[d.id] = Array.isArray(data.userIds) ? (data.userIds as string[]) : [];
+          if (data.voiceStates && typeof data.voiceStates === 'object') {
+            statesMap[d.id] = data.voiceStates as Record<string, VoicePeerState>;
+          } else {
+            statesMap[d.id] = {};
+          }
         }
         callbacks.onVoicePresence(map);
+        callbacks.onVoiceStates?.(statesMap);
       },
       (e) => handleFirestoreError(e, OperationType.LIST, 'voiceChannels')
     )
@@ -851,6 +928,126 @@ export function subscribeMessages(
   );
 }
 
+/** Single bounded listener per active server for real-time unread & @mention badges across channels. */
+export function subscribeServerRecentMessages(
+  serverId: string,
+  onMessages: (messages: MessageItem[]) => void
+): () => void {
+  if (!serverId) {
+    onMessages([]);
+    return () => {};
+  }
+  const colPath = `servers/${serverId}/messages`;
+  const q = query(collection(db, colPath), orderBy('createdAt', 'desc'), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => onMessages(snap.docs.map((d) => mapMessage(d.data() as Record<string, unknown>))),
+    () => {
+      onMessages([]);
+    }
+  );
+}
+
+// --- Real-Time Ephemeral Typing Indicators ---
+function getTypingDocRef(
+  targetType: 'channel' | 'dm',
+  serverId: string | null,
+  targetId: string,
+  userId: string
+) {
+  if (targetType === 'channel' && serverId) {
+    return doc(db, 'servers', serverId, 'typing', `${targetId}_${userId}`);
+  }
+  return doc(db, 'dmThreads', targetId, 'typing', userId);
+}
+
+export async function setTypingStatus(
+  targetType: 'channel' | 'dm',
+  serverId: string | null,
+  targetId: string,
+  user: Pick<PublicUser, 'id' | 'displayName'>
+): Promise<void> {
+  if (!targetId || !user.id) return;
+  try {
+    const ref = getTypingDocRef(targetType, serverId, targetId, user.id);
+    await setDoc(ref, {
+      userId: user.id,
+      displayName: cleanText(user.displayName, 48) || 'Striker',
+      channelId: targetId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal ephemeral indicator — never disrupt chat input
+  }
+}
+
+export async function clearTypingStatus(
+  targetType: 'channel' | 'dm',
+  serverId: string | null,
+  targetId: string,
+  userId: string
+): Promise<void> {
+  if (!targetId || !userId) return;
+  try {
+    await deleteDoc(getTypingDocRef(targetType, serverId, targetId, userId));
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+export function subscribeTypingIndicators(
+  targetType: 'channel' | 'dm',
+  serverId: string | null,
+  targetId: string,
+  onTyping: (users: TypingUser[]) => void
+): () => void {
+  if (!targetId || (targetType === 'channel' && !serverId)) {
+    onTyping([]);
+    return () => {};
+  }
+  const q =
+    targetType === 'channel' && serverId
+      ? query(
+          collection(db, 'servers', serverId, 'typing'),
+          where('channelId', '==', targetId),
+          limit(20)
+        )
+      : query(collection(db, 'dmThreads', targetId, 'typing'), limit(5));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: TypingUser[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const rawTs = data.updatedAt;
+          let updatedAtMs = Date.now();
+          if (rawTs instanceof Timestamp) updatedAtMs = rawTs.toMillis();
+          else if (
+            rawTs &&
+            typeof rawTs === 'object' &&
+            'toMillis' in rawTs &&
+            typeof (rawTs as { toMillis: () => number }).toMillis === 'function'
+          ) {
+            updatedAtMs = (rawTs as { toMillis: () => number }).toMillis();
+          }
+          return {
+            userId: String(data.userId || ''),
+            displayName: String(data.displayName || 'Striker'),
+            channelId: String(data.channelId || targetId),
+            updatedAtMs,
+          };
+        })
+        .filter((u) => Boolean(u.userId));
+      onTyping(list);
+    },
+    () => {
+      // Silently ignore ephemeral listener failures
+      onTyping([]);
+    }
+  );
+}
+
 // --- Profile & Account ---
 export async function updateUserProfile(
   user: PublicUser,
@@ -872,6 +1069,32 @@ export async function updateUserProfile(
       throw new Error('That StrikeChat ID is already taken.');
     }
   }
+  let nextAvatar = user.avatar;
+  if (updates.avatar !== undefined) {
+    const rawAvatar = updates.avatar.trim();
+    if (!rawAvatar) {
+      nextAvatar = '';
+    } else {
+      const cleaned = cleanImageUrl(rawAvatar, '');
+      if (!cleaned) {
+        throw new Error('Avatar image is too large or unsupported. Please upload a JPG, PNG, WebP, or GIF image.');
+      }
+      nextAvatar = cleaned;
+    }
+  }
+  let nextBanner = user.banner;
+  if (updates.banner !== undefined) {
+    const rawBanner = updates.banner.trim();
+    if (!rawBanner) {
+      nextBanner = '';
+    } else {
+      const cleaned = cleanImageUrl(rawBanner, '');
+      if (!cleaned) {
+        throw new Error('Banner image is too large or unsupported. Please upload a JPG, PNG, WebP, or GIF image.');
+      }
+      nextBanner = cleaned;
+    }
+  }
   const patch: Record<string, unknown> = {
     displayName: updates.displayName !== undefined ? cleanText(updates.displayName, 48) || user.displayName : user.displayName,
     username: nextUsername,
@@ -880,8 +1103,9 @@ export async function updateUserProfile(
     customStatus: updates.customStatus !== undefined ? cleanText(updates.customStatus, 80) : user.customStatus,
     status: updates.status || user.status,
     isOnline: (updates.status || user.status) !== 'invisible',
-    avatar: updates.avatar !== undefined ? cleanImageUrl(updates.avatar, user.avatar) : user.avatar,
-    banner: updates.banner !== undefined ? cleanImageUrl(updates.banner, '') : user.banner,
+    lastSeenAt: serverTimestamp(),
+    avatar: nextAvatar,
+    banner: nextBanner,
     stats: { ...user.stats, profileUpdated: true },
     updatedAt: serverTimestamp(),
   };
@@ -978,15 +1202,24 @@ export async function equipUserItem(
       ? 'equippedEffect'
       : null;
   if (!field) return user;
-  if (itemId && !user.inventory.includes(itemId)) {
+  const isAlreadyOwned = !itemId || user.inventory.includes(itemId);
+  if (itemId && !isAlreadyOwned && !user.isOwner) {
     throw new Error('You do not own this item yet.');
   }
+  const nextInventory =
+    itemId && !isAlreadyOwned && user.isOwner
+      ? Array.from(new Set([...user.inventory, itemId]))
+      : user.inventory;
   try {
-    await updateDoc(doc(db, 'users', user.id), { [field]: itemId, updatedAt: serverTimestamp() });
+    await updateDoc(doc(db, 'users', user.id), {
+      [field]: itemId,
+      ...(nextInventory !== user.inventory ? { inventory: nextInventory } : {}),
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${user.id}`);
   }
-  return { ...user, [field]: itemId };
+  return { ...user, [field]: itemId, inventory: nextInventory };
 }
 
 export function getActiveSessionsInfo(): ActiveSessionInfo[] {
@@ -1010,7 +1243,13 @@ export async function sendMessage(
   content: string,
   gifId?: string | null,
   imageUrl?: string | null,
-  attachment?: MessageAttachment | null
+  attachment?: MessageAttachment | null,
+  replyTo?: MessageReplyRef | null,
+  threadMeta?: {
+    threadParentId?: string | null;
+    threadTitle?: string | null;
+    threadTag?: string | null;
+  }
 ): Promise<{ message: MessageItem; user: PublicUser }> {
   const cleaned = cleanText(content, 4000);
   const safeImage = imageUrl ? cleanImageUrl(imageUrl, '') : null;
@@ -1028,6 +1267,18 @@ export async function sendMessage(
       throw new Error('File attachment is too large (max ~500 KB).');
     }
   }
+  const safeReplyTo: MessageReplyRef | null =
+    replyTo && replyTo.id && replyTo.authorId
+      ? {
+          id: cleanText(replyTo.id, 128),
+          authorId: cleanText(replyTo.authorId, 128),
+          authorName: cleanText(replyTo.authorName, 64) || 'Member',
+          content: cleanText(replyTo.content, 240),
+        }
+      : null;
+  const safeThreadParentId = threadMeta?.threadParentId ? cleanText(threadMeta.threadParentId, 128) : null;
+  const safeThreadTitle = threadMeta?.threadTitle ? cleanText(threadMeta.threadTitle, 120) : null;
+  const safeThreadTag = threadMeta?.threadTag ? cleanText(threadMeta.threadTag, 32) : null;
   if (!cleaned && !gifId && !safeImage && !safeAttachment) {
     throw new Error('Message cannot be empty.');
   }
@@ -1043,6 +1294,10 @@ export async function sendMessage(
     gifId: gifId || null,
     imageUrl: safeImage || null,
     attachment: safeAttachment,
+    ...(safeReplyTo ? { replyTo: safeReplyTo } : {}),
+    ...(safeThreadParentId ? { threadParentId: safeThreadParentId } : {}),
+    ...(safeThreadTitle ? { threadTitle: safeThreadTitle } : {}),
+    ...(safeThreadTag ? { threadTag: safeThreadTag } : {}),
     botMeta: null,
     reactions: [],
     createdAt: serverTimestamp(),
@@ -1071,6 +1326,10 @@ export async function sendMessage(
       gifId: gifId || null,
       imageUrl: safeImage || null,
       attachment: safeAttachment,
+      replyTo: safeReplyTo,
+      threadParentId: safeThreadParentId,
+      threadTitle: safeThreadTitle,
+      threadTag: safeThreadTag,
       botMeta: null,
       reactions: [],
       createdAt: new Date().toISOString(),
@@ -1356,7 +1615,9 @@ export async function joinServerByInvite(
     batch.update(srvRef, { memberIds: nextMembers, updatedAt: serverTimestamp() });
     batch.update(doc(db, 'users', user.id), { stats: nextStats, updatedAt: serverTimestamp() });
     await batch.commit();
-    return { server: { ...srvData, memberIds: nextMembers }, user: { ...user, stats: nextStats } };
+    const updatedServer = { ...srvData, memberIds: nextMembers };
+    void runMemberJoinBotHooks(user, updatedServer, user.id);
+    return { server: updatedServer, user: { ...user, stats: nextStats } };
   }
   return { server: srvData, user };
 }
@@ -1376,6 +1637,7 @@ export async function updateServer(
     stickers: ServerSticker[];
     soundboard: ServerSound[];
     roles: ServerRole[];
+    memberRoles: Record<string, string[]>;
     regenerateInvite: boolean;
   }>
 ): Promise<void> {
@@ -1396,6 +1658,7 @@ export async function updateServer(
   if (payload.stickers !== undefined) patch.stickers = payload.stickers.slice(0, 50);
   if (payload.soundboard !== undefined) patch.soundboard = payload.soundboard.slice(0, 50);
   if (payload.roles !== undefined) patch.roles = payload.roles.slice(0, 30);
+  if (payload.memberRoles !== undefined) patch.memberRoles = payload.memberRoles;
   if (payload.regenerateInvite) patch.inviteCode = makeInviteCode();
   try {
     await updateDoc(doc(db, 'servers', serverId), patch);
@@ -1407,7 +1670,7 @@ export async function updateServer(
 export async function createChannel(
   server: ServerItem,
   name: string,
-  type: 'text' | 'voice',
+  type: 'text' | 'voice' | 'forum',
   topic: string,
   icon?: string
 ): Promise<ServerItem> {
@@ -1440,6 +1703,22 @@ export async function updateChannelIcon(
     const next = { ...ch };
     delete next.icon;
     return next;
+  });
+  await updateDoc(doc(db, 'servers', server.id), { channels, updatedAt: serverTimestamp() });
+  return { ...server, channels };
+}
+
+export async function updateChannelPermissions(
+  server: ServerItem,
+  channelId: string,
+  perms: Partial<Pick<Channel, 'isPrivate' | 'everyoneCanView' | 'everyoneCanSend' | 'allowedViewRoleIds' | 'allowedSendRoleIds'>>
+): Promise<ServerItem> {
+  const channels = server.channels.map((ch) => {
+    if (ch.id !== channelId) return ch;
+    return {
+      ...ch,
+      ...perms,
+    };
   });
   await updateDoc(doc(db, 'servers', server.id), { channels, updatedAt: serverTimestamp() });
   return { ...server, channels };
@@ -1489,7 +1768,10 @@ export async function deleteServer(serverId: string): Promise<void> {
   await deleteDoc(doc(db, 'servers', serverId));
 }
 
-export async function leaveServer(server: ServerItem, userId: string): Promise<void> {
+export async function leaveServer(server: ServerItem, userId: string, leavingUser?: PublicUser): Promise<void> {
+  if (leavingUser) {
+    await runMemberLeaveBotHooks(leavingUser, server);
+  }
   const nextMembers = server.memberIds.filter((id) => id !== userId);
   await updateDoc(doc(db, 'servers', server.id), { memberIds: nextMembers, updatedAt: serverTimestamp() });
 }
@@ -1551,11 +1833,18 @@ export async function saveBotConfig(
   await updateDoc(doc(db, 'servers', server.id), { botConfigs: nextConfigs, updatedAt: serverTimestamp() });
   const updatedServer = { ...server, botConfigs: nextConfigs };
   let deployedChannelName: string | null = null;
-  if (deployPanel && config.logChannelId) {
-    const ch = server.channels.find((c) => c.id === config.logChannelId && c.type === 'text');
-    if (ch) {
-      deployedChannelName = ch.name;
-      await publishBotPanelToChannel(user, updatedServer, bot.id, ch.id, getSignaturePanelKind(bot));
+  if (deployPanel) {
+    const targetIds = getBotPublishChannelIds(audited, updatedServer);
+    const deployedNames: string[] = [];
+    for (const chId of targetIds) {
+      const ch = server.channels.find((c) => c.id === chId && c.type === 'text');
+      if (ch) {
+        await publishBotPanelToChannel(user, updatedServer, bot.id, ch.id, getSignaturePanelKind(bot));
+        deployedNames.push(`#${ch.name}`);
+      }
+    }
+    if (deployedNames.length > 0) {
+      deployedChannelName = deployedNames.join(', ');
     }
   }
   return { server: updatedServer, deployedChannelName };
@@ -1649,7 +1938,7 @@ export async function computeServerLeaderboard(server: ServerItem): Promise<Lead
 
 // --- Shop, Quests, Giveaways ---
 export async function buyShopItem(user: PublicUser, item: ShopItem): Promise<PublicUser> {
-  if (item.comingSoon || item.priceInr !== undefined) {
+  if (!user.isOwner && (item.comingSoon || item.priceInr !== undefined)) {
     throw new Error('This item will be available in INR soon.');
   }
   if (item.category !== 'boost' && item.category !== 'bundle' && user.inventory.includes(item.id)) {
@@ -1770,7 +2059,7 @@ export async function deleteSquad(squadId: string): Promise<void> {
   await deleteDoc(doc(db, 'squads', squadId));
 }
 
-// --- Voice Presence ---
+// --- Voice Presence & Multi-Person WebRTC Room Signaling ---
 export async function toggleVoiceChannel(
   userId: string,
   serverId: string,
@@ -1779,14 +2068,240 @@ export async function toggleVoiceChannel(
 ): Promise<{ joined: boolean }> {
   const list = currentPresence[channelId] || [];
   const amIn = list.includes(userId);
-  const next = amIn ? list.filter((id) => id !== userId) : [...list, userId];
-  await setDoc(doc(db, 'voiceChannels', channelId), {
-    channelId,
-    serverId,
-    userIds: next,
-    updatedAt: serverTimestamp(),
+  if (amIn) {
+    await leaveVoiceRoom(userId, serverId, channelId);
+    return { joined: false };
+  }
+  await joinVoiceRoom(userId, serverId, channelId, { muted: false, deafened: false, video: false });
+  return { joined: true };
+}
+
+export async function joinVoiceRoom(
+  userId: string,
+  serverId: string,
+  channelId: string,
+  peerState: VoicePeerState
+): Promise<void> {
+  const ref = doc(db, 'voiceChannels', channelId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const prevIds = Array.isArray(data.userIds) ? (data.userIds as string[]) : [];
+    const nextIds = prevIds.includes(userId) ? prevIds : [...prevIds, userId];
+    const prevStates =
+      data.voiceStates && typeof data.voiceStates === 'object'
+        ? { ...(data.voiceStates as Record<string, VoicePeerState>) }
+        : {};
+    prevStates[userId] = peerState;
+    tx.set(ref, {
+      channelId,
+      serverId,
+      userIds: nextIds,
+      voiceStates: prevStates,
+      updatedAt: serverTimestamp(),
+    });
   });
-  return { joined: !amIn };
+}
+
+export async function leaveVoiceRoom(
+  userId: string,
+  serverId: string,
+  channelId: string
+): Promise<void> {
+  const ref = doc(db, 'voiceChannels', channelId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    const data = snap.data() as Record<string, unknown>;
+    const prevIds = Array.isArray(data.userIds) ? (data.userIds as string[]) : [];
+    const nextIds = prevIds.filter((id) => id !== userId);
+    const prevStates =
+      data.voiceStates && typeof data.voiceStates === 'object'
+        ? { ...(data.voiceStates as Record<string, VoicePeerState>) }
+        : {};
+    delete prevStates[userId];
+    tx.set(ref, {
+      channelId,
+      serverId,
+      userIds: nextIds,
+      voiceStates: prevStates,
+      updatedAt: serverTimestamp(),
+    });
+  });
+}
+
+export async function updateVoiceRoomState(
+  userId: string,
+  serverId: string,
+  channelId: string,
+  peerState: VoicePeerState
+): Promise<void> {
+  const ref = doc(db, 'voiceChannels', channelId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+      const prevIds = Array.isArray(data.userIds) ? (data.userIds as string[]) : [userId];
+      const nextIds = prevIds.includes(userId) ? prevIds : [...prevIds, userId];
+      const prevStates =
+        data.voiceStates && typeof data.voiceStates === 'object'
+          ? { ...(data.voiceStates as Record<string, VoicePeerState>) }
+          : {};
+      prevStates[userId] = peerState;
+      tx.set(ref, {
+        channelId,
+        serverId,
+        userIds: nextIds,
+        voiceStates: prevStates,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch {
+    // Non-fatal state indicator update
+  }
+}
+
+export async function sendVoiceSignal(
+  channelId: string,
+  fromUserId: string,
+  toUserId: string,
+  kind: 'offer' | 'answer' | 'ice',
+  payload: unknown
+): Promise<void> {
+  const serialized = JSON.stringify(payload);
+  if (!serialized || serialized.length > 39_000) return;
+  const id = makeId('vsig');
+  try {
+    await setDoc(doc(db, 'voiceChannels', channelId, 'signals', id), {
+      id,
+      fromUserId,
+      toUserId,
+      kind,
+      payload: serialized,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore transient signaling errors
+  }
+}
+
+export function subscribeVoiceSignals(
+  channelId: string,
+  myUserId: string,
+  onSignal: (sig: VoiceSignalMessage) => void
+): () => void {
+  const q = query(
+    collection(db, 'voiceChannels', channelId, 'signals'),
+    where('toUserId', '==', myUserId),
+    limit(60)
+  );
+  const seen = new Set<string>();
+  return onSnapshot(
+    q,
+    (snap) => {
+      for (const change of snap.docChanges()) {
+        if (change.type !== 'added') continue;
+        if (seen.has(change.doc.id)) continue;
+        seen.add(change.doc.id);
+        const data = change.doc.data() as Record<string, unknown>;
+        const rawTs = data.createdAt;
+        const createdAtMs =
+          rawTs instanceof Timestamp ? rawTs.toMillis() : Date.now();
+        onSignal({
+          id: String(data.id || change.doc.id),
+          fromUserId: String(data.fromUserId || ''),
+          toUserId: String(data.toUserId || ''),
+          kind: data.kind === 'offer' || data.kind === 'answer' ? data.kind : 'ice',
+          payload: String(data.payload || ''),
+          createdAtMs,
+        });
+      }
+    },
+    () => {
+      // Non-fatal
+    }
+  );
+}
+
+export async function deleteVoiceSignal(channelId: string, signalId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'voiceChannels', channelId, 'signals', signalId));
+  } catch {
+    // Ignore already-deleted signals
+  }
+}
+
+// --- User Block & Moderation Reports ---
+export async function toggleBlockedUser(user: PublicUser, targetUserId: string): Promise<PublicUser> {
+  const current = user.preferences?.blockedUserIds || [];
+  const exists = current.includes(targetUserId);
+  const nextBlocked = exists ? current.filter((id) => id !== targetUserId) : [...current, targetUserId];
+  return updateUserAccount(user, { preferences: { blockedUserIds: nextBlocked } });
+}
+
+export async function submitUserReport(
+  reporter: PublicUser,
+  payload: {
+    targetUserId: string;
+    targetUserName: string;
+    messageId?: string | null;
+    messageExcerpt?: string | null;
+    serverId?: string | null;
+    channelId?: string | null;
+    reason: string;
+    details: string;
+  }
+): Promise<void> {
+  const id = makeId('rpt');
+  await setDoc(doc(db, 'reports', id), {
+    id,
+    reporterId: reporter.id,
+    reporterName: cleanText(reporter.displayName, 64) || 'Member',
+    targetUserId: cleanText(payload.targetUserId, 128),
+    targetUserName: cleanText(payload.targetUserName, 64) || 'Member',
+    ...(payload.messageId ? { messageId: cleanText(payload.messageId, 128) } : {}),
+    ...(payload.messageExcerpt ? { messageExcerpt: cleanText(payload.messageExcerpt, 380) } : {}),
+    ...(payload.serverId ? { serverId: cleanText(payload.serverId, 128) } : {}),
+    ...(payload.channelId ? { channelId: cleanText(payload.channelId, 128) } : {}),
+    reason: cleanText(payload.reason, 80) || 'Other',
+    details: cleanText(payload.details, 1000),
+    status: 'open',
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function fetchUserReports(): Promise<UserReport[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(50)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: String(data.id || d.id),
+        reporterId: String(data.reporterId || ''),
+        reporterName: String(data.reporterName || 'Member'),
+        targetUserId: String(data.targetUserId || ''),
+        targetUserName: String(data.targetUserName || 'Member'),
+        messageId: data.messageId ? String(data.messageId) : null,
+        messageExcerpt: data.messageExcerpt ? String(data.messageExcerpt) : null,
+        serverId: data.serverId ? String(data.serverId) : null,
+        channelId: data.channelId ? String(data.channelId) : null,
+        reason: String(data.reason || 'Other'),
+        details: String(data.details || ''),
+        status: data.status === 'resolved' ? 'resolved' : 'open',
+        createdAt: tsToIso(data.createdAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveUserReport(id: string): Promise<void> {
+  await updateDoc(doc(db, 'reports', id), { status: 'resolved' });
+}
+
+export async function deleteUserReport(id: string): Promise<void> {
+  await deleteDoc(doc(db, 'reports', id));
 }
 
 // --- Owner Panel & Contact ---

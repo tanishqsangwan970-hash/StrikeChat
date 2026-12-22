@@ -15,6 +15,7 @@
         "customStatus": { "type": "string", "maxLength": 80 },
         "status": { "type": "string", "enum": ["online", "idle", "dnd", "invisible"] },
         "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
         "isOwner": { "type": "boolean" },
         "isPlayer": { "type": "boolean" },
         "sparks": { "type": "number" },
@@ -70,6 +71,7 @@
         "inviteCode": { "type": "string", "maxLength": 32 },
         "boostCount": { "type": "number" },
         "memberIds": { "type": "array" },
+        "memberRoles": { "type": "object" },
         "channels": { "type": "array" },
         "rules": { "type": "array" },
         "bots": { "type": "array" },
@@ -107,6 +109,10 @@
         "content": { "type": "string", "maxLength": 4000 },
         "gifId": { "type": "string", "maxLength": 128 },
         "imageUrl": { "type": "string", "maxLength": 450000 },
+        "replyTo": { "type": "object", "description": "Quoted message reference for Discord-style replies." },
+        "threadParentId": { "type": "string", "maxLength": 128 },
+        "threadTitle": { "type": "string", "maxLength": 120 },
+        "threadTag": { "type": "string", "maxLength": 32 },
         "botMeta": { "type": "object" },
         "reactions": { "type": "array" },
         "editedAt": { "type": "string", "format": "date-time" },
@@ -246,6 +252,7 @@
         "channelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "serverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userIds": { "type": "array" },
+        "voiceStates": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["channelId", "serverId", "userIds", "updatedAt"]
@@ -317,6 +324,53 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "senderId", "candidate", "createdAt"]
+    },
+    "TypingIndicator": {
+      "title": "TypingIndicator",
+      "description": "Ephemeral typing presence document inside a server channel or DM thread.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "channelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "channelId", "updatedAt"]
+    },
+    "VoiceSignal": {
+      "title": "VoiceSignal",
+      "description": "Peer-to-peer WebRTC signaling message for multi-person voice channels.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["offer", "answer", "ice"] },
+        "payload": { "type": "string", "maxLength": 40000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUserId", "toUserId", "kind", "payload", "createdAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "User or message moderation report submitted by a community member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "maxLength": 64 },
+        "targetUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserName": { "type": "string", "maxLength": 64 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "messageExcerpt": { "type": "string", "maxLength": 400 },
+        "serverId": { "type": "string", "maxLength": 128 },
+        "channelId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterId", "reporterName", "targetUserId", "targetUserName", "reason", "details", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -352,6 +406,10 @@
       "schema": { "$ref": "#/entities/ServerWebhook" },
       "description": "Server channel webhooks."
     },
+    "/servers/{serverId}/typing/{typingId}": {
+      "schema": { "$ref": "#/entities/TypingIndicator" },
+      "description": "Ephemeral live typing indicators for server channels."
+    },
     "/serverInvites/{inviteCode}": {
       "schema": { "$ref": "#/entities/ServerInvite" },
       "description": "Invite code lookup records."
@@ -363,6 +421,10 @@
     "/dmThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
       "description": "Direct messages within a thread."
+    },
+    "/dmThreads/{threadId}/typing/{userId}": {
+      "schema": { "$ref": "#/entities/TypingIndicator" },
+      "description": "Ephemeral live typing indicators inside a DM thread."
     },
     "/friendRequests/{requestId}": {
       "schema": { "$ref": "#/entities/FriendRequest" },
@@ -386,7 +448,15 @@
     },
     "/voiceChannels/{channelId}": {
       "schema": { "$ref": "#/entities/VoiceChannelPresence" },
-      "description": "Live voice channel presence."
+      "description": "Live voice channel presence and mute/deafen/video states."
+    },
+    "/voiceChannels/{channelId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/VoiceSignal" },
+      "description": "Ephemeral WebRTC signaling messages for multi-person voice channels."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "User and message moderation reports visible to app owners."
     },
     "/inquiries/{inquiryId}": {
       "schema": { "$ref": "#/entities/ContactInquiry" },

@@ -28,6 +28,16 @@ export function unlockCallAudio() {
   getCtx();
 }
 
+export function playSynthTone(
+  freq: number,
+  startOffset: number,
+  duration: number,
+  gainPeak = 0.12,
+  type: OscillatorType = 'sine'
+) {
+  playTone(freq, startOffset, duration, gainPeak, type);
+}
+
 function playTone(
   freq: number,
   startOffset: number,

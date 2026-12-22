@@ -17,7 +17,11 @@ import type {
   ServerItem,
 } from '../types';
 import { BOT_CATALOG, getBotById, suggestBotChannel } from './bots';
+import { doesBotApplyToChannel, getBotPublishChannelIds } from './permissions';
 import { db } from './firebase';
+
+// In-memory slowmode tracker per server:channel:user
+const slowmodeLastSent = new Map<string, number>();
 
 function makeId(prefix: string): string {
   const rand =
@@ -78,6 +82,10 @@ export function getEffectiveBotConfig(server: ServerItem, bot: BotCatalogItem): 
   return {
     enabled: existing?.enabled ?? true,
     logChannelId: existing?.logChannelId || suggestBotChannel(server, bot),
+    scope: existing?.scope === 'selected' ? 'selected' : 'all',
+    activeChannelIds: Array.isArray(existing?.activeChannelIds)
+      ? existing!.activeChannelIds!.filter((id) => typeof id === 'string')
+      : [],
     prefix: existing?.prefix || bot.prefix,
     commandAccess: existing?.commandAccess === 'owner' ? 'owner' : 'everyone',
     permissions,
@@ -436,8 +444,26 @@ export async function checkAndEnforceAutoMod(
   for (const bot of modBots) {
     const cfg = getEffectiveBotConfig(server, bot);
     if (!cfg.enabled || !cfg.settings.autoModEnabled) continue;
+    if (!doesBotApplyToChannel(cfg, channelId)) continue;
 
     let violation: string | null = null;
+
+    // 0. Slowmode enforcement
+    const slowmodeSec = Number(cfg.settings.slowmodeSeconds) || 0;
+    if (slowmodeSec > 0) {
+      const key = `${server.id}:${channelId}:${user.id}`;
+      const lastMs = slowmodeLastSent.get(key) || 0;
+      const nowMs = Date.now();
+      const elapsedSec = (nowMs - lastMs) / 1000;
+      if (lastMs > 0 && elapsedSec < slowmodeSec) {
+        const wait = Math.max(1, Math.ceil(slowmodeSec - elapsedSec));
+        return {
+          blocked: true,
+          reason: `${bot.name} slowmode: wait ${wait}s before sending another message.`,
+        };
+      }
+      slowmodeLastSent.set(key, nowMs);
+    }
 
     // 1. Blocked words
     const words = (cfg.settings.blockedWords || '')
@@ -535,7 +561,7 @@ export async function runPostMessageBotHooks(
   const lower = trimmed.toLowerCase();
   for (const bot of installedBots) {
     const cfg = getEffectiveBotConfig(server, bot);
-    if (!cfg.enabled) continue;
+    if (!cfg.enabled || !doesBotApplyToChannel(cfg, channelId)) continue;
     const cmds = Array.isArray(cfg.settings.customCommands) ? cfg.settings.customCommands : [];
     for (const cc of cmds) {
       if (!cc.enabled || !cc.trigger.trim() || !cc.response.trim()) continue;
@@ -560,45 +586,115 @@ export async function runPostMessageBotHooks(
     }
   }
 
-  // 2. XP & Leveling (first active Leveling bot)
-  const levelBot = installedBots.find((b) => b.category === 'Leveling');
+  // 2. XP & Leveling (first active Leveling bot applying to this channel)
+  const levelBot = installedBots.find((b) => {
+    if (b.category !== 'Leveling') return false;
+    const c = getEffectiveBotConfig(server, b);
+    return c.enabled && doesBotApplyToChannel(c, channelId);
+  });
   if (levelBot) {
     const cfg = getEffectiveBotConfig(server, levelBot);
-    if (cfg.enabled) {
-      const gain = Math.max(1, Math.min(200, Number(cfg.settings.xpPerMessage) || 20));
-      const prev = server.botStats?.[user.id] || { xp: 0, level: 1, warns: 0, invites: 0 };
-      const nextXp = (prev.xp || 0) + gain;
-      const nextLevel = Math.floor(nextXp / 100) + 1;
-      const leveledUp = nextLevel > (prev.level || 1);
-      const nextBotStats = {
-        ...(server.botStats || {}),
-        [user.id]: { ...prev, xp: nextXp, level: nextLevel },
-      };
+    const gain = Math.max(1, Math.min(200, Number(cfg.settings.xpPerMessage) || 20));
+    const prev = server.botStats?.[user.id] || { xp: 0, level: 1, warns: 0, invites: 0 };
+    const nextXp = (prev.xp || 0) + gain;
+    const nextLevel = Math.floor(nextXp / 100) + 1;
+    const leveledUp = nextLevel > (prev.level || 1);
+    const nextBotStats = {
+      ...(server.botStats || {}),
+      [user.id]: { ...prev, xp: nextXp, level: nextLevel },
+    };
+    try {
+      await updateDoc(doc(db, 'servers', server.id), {
+        botStats: nextBotStats,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // non-fatal
+    }
+    if (leveledUp && cfg.settings.levelUpAnnouncements) {
+      const targetCh =
+        server.channels.find((c) => c.id === cfg.logChannelId && c.type === 'text')?.id || channelId;
+      await postRichBotMessage(user.id, server.id, targetCh, levelBot, '', {
+        command: 'level-up',
+        embed: {
+          title: `⬆️ Level Up! ${user.displayName} reached Level ${nextLevel}`,
+          description: `Keep chatting in **${server.name}** to climb the XP leaderboard!`,
+          color: levelBot.color,
+          footer: `${levelBot.name} Leveling · ${nextXp} Total XP`,
+          fields: [
+            { name: 'Level', value: String(nextLevel), inline: true },
+            { name: 'Total XP', value: String(nextXp), inline: true },
+          ],
+        },
+        panel: { kind: 'level_up' },
+      });
+    }
+  }
+}
+
+// --- Automatic Welcome Bot Trigger (fires on member join) ---
+export async function runMemberJoinBotHooks(
+  member: PublicUser,
+  server: ServerItem,
+  authorUid: string = member.id
+): Promise<void> {
+  const installedIds = server.bots || [];
+  if (installedIds.length === 0) return;
+
+  const welcomeBots = BOT_CATALOG.filter((b) => installedIds.includes(b.id) && b.modules.includes('welcome'));
+  for (const bot of welcomeBots) {
+    const cfg = getEffectiveBotConfig(server, bot);
+    if (!cfg.enabled || cfg.settings.welcomeEnabled === false) continue;
+
+    const targetIds = getBotPublishChannelIds(cfg, server);
+    const payload = buildPanelPayload(bot, cfg, server, member, 'welcome');
+    for (const chId of targetIds) {
       try {
-        await updateDoc(doc(db, 'servers', server.id), {
-          botStats: nextBotStats,
-          updatedAt: serverTimestamp(),
+        await postRichBotMessage(authorUid, server.id, chId, bot, payload.content, {
+          command: 'welcome',
+          embed: payload.embed,
+          panel: payload.panel,
         });
       } catch {
-        // non-fatal
+        // non-fatal per channel
       }
-      if (leveledUp && cfg.settings.levelUpAnnouncements) {
-        const targetCh =
-          server.channels.find((c) => c.id === cfg.logChannelId && c.type === 'text')?.id || channelId;
-        await postRichBotMessage(user.id, server.id, targetCh, levelBot, '', {
-          command: 'level-up',
+    }
+  }
+}
+
+// --- Automatic Goodbye Bot Trigger (fires before member leaves) ---
+export async function runMemberLeaveBotHooks(
+  member: PublicUser,
+  server: ServerItem
+): Promise<void> {
+  const installedIds = server.bots || [];
+  if (installedIds.length === 0) return;
+
+  const welcomeBots = BOT_CATALOG.filter((b) => installedIds.includes(b.id) && b.modules.includes('welcome'));
+  for (const bot of welcomeBots) {
+    const cfg = getEffectiveBotConfig(server, bot);
+    if (!cfg.enabled || !cfg.settings.goodbyeEnabled) continue;
+
+    const targetIds = getBotPublishChannelIds(cfg, server);
+    const msg = replaceTemplateVars(
+      cfg.settings.goodbyeMessage || '{user} has left {server}. See you next time!',
+      member,
+      server
+    );
+    for (const chId of targetIds) {
+      try {
+        await postRichBotMessage(member.id, server.id, chId, bot, '', {
+          command: 'goodbye',
           embed: {
-            title: `⬆️ Level Up! ${user.displayName} reached Level ${nextLevel}`,
-            description: `Keep chatting in **${server.name}** to climb the XP leaderboard!`,
-            color: levelBot.color,
-            footer: `${levelBot.name} Leveling · ${nextXp} Total XP`,
-            fields: [
-              { name: 'Level', value: String(nextLevel), inline: true },
-              { name: 'Total XP', value: String(nextXp), inline: true },
-            ],
+            title: `Goodbye, ${member.displayName}`,
+            description: msg,
+            color: '#71717A',
+            footer: `${bot.name} · ${Math.max(0, server.memberIds.length - 1)} members remaining`,
           },
-          panel: { kind: 'level_up' },
+          panel: { kind: 'welcome', title: 'Member Left' },
         });
+      } catch {
+        // non-fatal per channel
       }
     }
   }

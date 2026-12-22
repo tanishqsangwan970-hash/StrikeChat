@@ -1,11 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Camera,
+  CheckCheck,
   Crown,
   Gamepad2,
   Gift,
   Hash,
+  HeadphoneOff,
+  Headphones,
+  Lock,
   LogOut,
+  Menu,
+  Mic,
+  MicOff,
   Plus,
   Rocket,
   Settings,
@@ -14,7 +23,9 @@ import {
   Trophy,
   UserPlus,
   Users,
+  Video,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -27,6 +38,7 @@ import type {
   GiveawayItem,
   MessageAttachment,
   MessageItem,
+  MessageReplyRef,
   PublicUser,
   QuestActionType,
   QuestItem,
@@ -35,6 +47,8 @@ import type {
   ShopItem,
   ShopRarity,
   SquadItem,
+  UserReport,
+  VoicePeerState,
 } from './types';
 import {
   ContactUsPage,
@@ -61,6 +75,19 @@ import {
   stopCallRinging,
   unlockCallAudio,
 } from './lib/callAudio';
+import {
+  playFriendAcceptSound,
+  playJoinVoiceSound,
+  playLeaveVoiceSound,
+  playMentionSound,
+  playMessageReceivedSound,
+  playMessageSentSound,
+  playQuestClaimSound,
+  playReactionSound,
+  playShopPurchaseSound,
+  playUiErrorSound,
+  setSoundEffectsEnabled,
+} from './lib/soundEffects';
 import {
   acceptCallSession,
   createCallSession,
@@ -91,6 +118,8 @@ import {
   deleteServer,
   deleteShopItem,
   deleteSquad,
+  deleteUserReport,
+  deleteVoiceSignal,
   drawGiveawayWinner,
   editMessage,
   enterGiveaway,
@@ -98,31 +127,48 @@ import {
   fetchBootstrapData,
   fetchInquiries,
   fetchOwnerOverview,
+  fetchUserReports,
   grantSparks,
   inviteFriendToServer,
+  isUserEffectivelyOnline,
   joinOrRequestSquad,
   joinServerByInvite,
+  joinVoiceRoom,
   kickSquadMember,
   leaveServer,
   leaveSquad,
+  leaveVoiceRoom,
   openOrCreateDmThread,
+  resolveUserReport,
   respondSquadRequest,
   respondToFriendRequest,
   runSlashCommand,
   sendFriendRequest,
   sendMessage,
+  sendPresenceHeartbeat,
+  sendVoiceSignal,
   signOutStrike,
+  submitUserReport,
   subscribeCoreCollections,
   subscribeMessages,
+  subscribeServerRecentMessages,
+  subscribeVoiceSignals,
+  toggleBlockedUser,
   toggleMessageReaction,
   togglePinMessage,
   toggleQuest,
-  toggleVoiceChannel,
   updateChannelIcon,
+  updateChannelPermissions,
   updateServer,
   updateUserActivity,
   updateUserProfile,
+  updateVoiceRoomState,
 } from './lib/firestoreStore';
+import {
+  canSendInChannel,
+  canViewChannel,
+  getViewableChannels,
+} from './lib/permissions';
 import { AuthView } from './components/AuthView';
 import { ChatView } from './components/ChatView';
 import { FriendsView } from './components/FriendsView';
@@ -150,6 +196,20 @@ import {
   type ActiveCallState,
   type IncomingCallState,
 } from './components/DmCallStage';
+import {
+  VoiceDockBar,
+  VoiceRemoteAudioSink,
+  VoiceRoomStage,
+  type ActiveVoiceRoom,
+} from './components/VoiceRoomStage';
+import { ReportModal, type ReportTarget } from './components/ReportModal';
+
+const VOICE_ICE_SERVERS: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ],
+};
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -162,6 +222,7 @@ export default function App() {
   const [quests, setQuests] = useState<QuestItem[]>([]);
   const [giveaways, setGiveaways] = useState<GiveawayItem[]>([]);
   const [voicePresence, setVoicePresence] = useState<Record<string, string[]>>({});
+  const [voiceStates, setVoiceStates] = useState<Record<string, Record<string, VoicePeerState>>>({});
   const [ownerPasscodeConfigured, setOwnerPasscodeConfigured] = useState(false);
   const [ownerStats, setOwnerStats] = useState<{
     users: number;
@@ -174,13 +235,47 @@ export default function App() {
     inquiries?: number;
   } | null>(null);
   const [ownerInquiries, setOwnerInquiries] = useState<ContactInquiry[]>([]);
+  const [ownerReports, setOwnerReports] = useState<UserReport[]>([]);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [publicPage, setPublicPage] = useState<InfoPageKind | null>(null);
+
+  // Presence staleness clock (updates every 30s so idle/closed users go offline automatically)
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+
+  // Unread tracking & Mute preferences (persisted in localStorage, zero extra Firestore writes)
+  const [lastReadMap, setLastReadMap] = useState<Record<string, string>>({});
+  const [mutedChannelIds, setMutedChannelIds] = useState<string[]>([]);
+  const [mutedServerIds, setMutedServerIds] = useState<string[]>([]);
+  const [serverRecentMsgs, setServerRecentMsgs] = useState<MessageItem[]>([]);
+  const mutedChannelIdsRef = useRef<string[]>([]);
+  const mutedServerIdsRef = useRef<string[]>([]);
+  useEffect(() => {
+    mutedChannelIdsRef.current = mutedChannelIds;
+    mutedServerIdsRef.current = mutedServerIds;
+  }, [mutedChannelIds, mutedServerIds]);
+
+  // Multi-person WebRTC Server Voice Room state
+  const [activeVoiceRoom, setActiveVoiceRoom] = useState<ActiveVoiceRoom | null>(null);
+  const [voiceLocalStream, setVoiceLocalStream] = useState<MediaStream | null>(null);
+  const [voiceRemoteStreams, setVoiceRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [voiceSpeakingIds, setVoiceSpeakingIds] = useState<Set<string>>(new Set());
+  const voicePeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const voiceLocalStreamRef = useRef<MediaStream | null>(null);
+  const voiceRemoteStreamsRef = useRef<Record<string, MediaStream>>({});
+  const activeVoiceRoomRef = useRef<ActiveVoiceRoom | null>(null);
+  useEffect(() => {
+    activeVoiceRoomRef.current = activeVoiceRoom;
+  }, [activeVoiceRoom]);
+  useEffect(() => {
+    voiceLocalStreamRef.current = voiceLocalStream;
+  }, [voiceLocalStream]);
 
   const [nav, setNav] = useState<ActiveNavView>({ kind: 'friends' });
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
 
   // Modals & context menu
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [showUserSettings, setShowUserSettings] = useState(false);
   const [showCreateServer, setShowCreateServer] = useState(false);
   const [inviteServerId, setInviteServerId] = useState<string | null>(null);
@@ -229,7 +324,11 @@ export default function App() {
   const candidatesUnsubRef = useRef<(() => void) | null>(null);
   const connectedSoundPlayedRef = useRef(false);
 
+  const prevMessageIdsRef = useRef<Set<string>>(new Set());
+  const messagesLoadedForTargetRef = useRef<string>('');
+
   const notify = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
+    if (tone === 'err') playUiErrorSound();
     setToast({ text, tone });
     window.setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
@@ -297,9 +396,158 @@ export default function App() {
       onGiveaways: setGiveaways,
       onSquads: setSquads,
       onVoicePresence: setVoicePresence,
+      onVoiceStates: setVoiceStates,
     });
     return unsub;
   }, [user?.id]);
+
+  // Real-time online/offline heartbeat (every 45s while visible + offline ping on hide/close)
+  useEffect(() => {
+    if (!user?.id) return;
+    const uid = user.id;
+    const shouldBeOnline = user.status !== 'invisible';
+
+    void sendPresenceHeartbeat(uid, shouldBeOnline);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void sendPresenceHeartbeat(uid, shouldBeOnline);
+      }
+    }, 45_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void sendPresenceHeartbeat(uid, shouldBeOnline);
+      } else {
+        void sendPresenceHeartbeat(uid, false);
+      }
+    };
+    const onUnload = () => {
+      void sendPresenceHeartbeat(uid, false);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [user?.id, user?.status]);
+
+  // Periodically refresh local presence clock so stale users automatically appear offline
+  useEffect(() => {
+    const t = window.setInterval(() => setPresenceNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // Load/save per-user read timestamps & mute lists from localStorage
+  useEffect(() => {
+    if (!user?.id) return;
+    try {
+      const raw = window.localStorage.getItem(`strikechat_readstate_${user.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          lastReadMap?: Record<string, string>;
+          mutedChannelIds?: string[];
+          mutedServerIds?: string[];
+        };
+        setLastReadMap(parsed.lastReadMap || {});
+        setMutedChannelIds(Array.isArray(parsed.mutedChannelIds) ? parsed.mutedChannelIds : []);
+        setMutedServerIds(Array.isArray(parsed.mutedServerIds) ? parsed.mutedServerIds : []);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [user?.id]);
+
+  const persistReadState = useCallback(
+    (nextRead: Record<string, string>, nextMutedCh: string[], nextMutedSrv: string[]) => {
+      if (!user?.id) return;
+      try {
+        window.localStorage.setItem(
+          `strikechat_readstate_${user.id}`,
+          JSON.stringify({
+            lastReadMap: nextRead,
+            mutedChannelIds: nextMutedCh,
+            mutedServerIds: nextMutedSrv,
+          })
+        );
+      } catch {
+        // ignore quota/storage errors
+      }
+    },
+    [user?.id]
+  );
+
+  const markTargetRead = useCallback(
+    (targetId: string, iso?: string) => {
+      const stamp = iso || new Date().toISOString();
+      setLastReadMap((prev) => {
+        if (prev[targetId] && prev[targetId] >= stamp) return prev;
+        const next = { ...prev, [targetId]: stamp };
+        persistReadState(next, mutedChannelIdsRef.current, mutedServerIdsRef.current);
+        return next;
+      });
+    },
+    [persistReadState]
+  );
+
+  const toggleMuteChannel = useCallback(
+    (channelId: string) => {
+      setMutedChannelIds((prev) => {
+        const next = prev.includes(channelId)
+          ? prev.filter((id) => id !== channelId)
+          : [...prev, channelId];
+        persistReadState(lastReadMap, next, mutedServerIdsRef.current);
+        return next;
+      });
+    },
+    [lastReadMap, persistReadState]
+  );
+
+  const toggleMuteServer = useCallback(
+    (serverId: string) => {
+      setMutedServerIds((prev) => {
+        const next = prev.includes(serverId)
+          ? prev.filter((id) => id !== serverId)
+          : [...prev, serverId];
+        persistReadState(lastReadMap, mutedChannelIdsRef.current, next);
+        return next;
+      });
+    },
+    [lastReadMap, persistReadState]
+  );
+
+  // Subscribe to recent messages in active server for real-time unread & @mention badges
+  const activeServerIdForBadges =
+    nav.kind === 'server' || nav.kind === 'leaderboard' || (nav.kind === 'squads' && nav.serverId)
+      ? (nav as { serverId?: string }).serverId || ''
+      : '';
+  useEffect(() => {
+    if (!user?.id || !activeServerIdForBadges) {
+      setServerRecentMsgs([]);
+      return;
+    }
+    return subscribeServerRecentMessages(activeServerIdForBadges, setServerRecentMsgs);
+  }, [user?.id, activeServerIdForBadges]);
+
+  // Mark currently open channel or DM as read when viewed
+  useEffect(() => {
+    if (nav.kind === 'server' && nav.channelId) {
+      markTargetRead(nav.channelId);
+    } else if (nav.kind === 'dm' && nav.threadId) {
+      markTargetRead(nav.threadId);
+    }
+  }, [nav, markTargetRead]);
+
+  // Keep chat SFX enabled state synced with User Settings preference
+  useEffect(() => {
+    setSoundEffectsEnabled(user?.preferences?.soundEffects !== false);
+  }, [user?.preferences?.soundEffects]);
 
   // Deep-link support for shareable Discord-style bot dashboard links (#/dashboard/:serverId/:botSlug)
   useEffect(() => {
@@ -798,15 +1046,51 @@ export default function App() {
     const targetType = nav.kind === 'server' ? 'channel' : 'dm';
     const serverId = nav.kind === 'server' ? nav.serverId : null;
     const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
+    if (nav.kind === 'server' && serverId) {
+      const srv = servers.find((s) => s.id === serverId);
+      const ch = srv?.channels.find((c) => c.id === targetId);
+      if (srv && (!ch || !canViewChannel(user, srv, ch))) {
+        setMessages([]);
+        setLoadingMessages(false);
+        return;
+      }
+    }
+    const targetKey = `${targetType}:${serverId || ''}:${targetId}`;
+    messagesLoadedForTargetRef.current = '';
+    prevMessageIdsRef.current.clear();
     setLoadingMessages(true);
     const unsub = subscribeMessages(targetType, serverId, targetId, (nextMsgs) => {
+      if (messagesLoadedForTargetRef.current !== targetKey) {
+        messagesLoadedForTargetRef.current = targetKey;
+        prevMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
+      } else {
+        const newIncoming = nextMsgs.filter(
+          (m) => !prevMessageIdsRef.current.has(m.id) && m.authorId !== user.id
+        );
+        if (newIncoming.length > 0) {
+          const isMuted =
+            mutedChannelIdsRef.current.includes(targetId) ||
+            (serverId ? mutedServerIdsRef.current.includes(serverId) : false);
+          if (!isMuted) {
+            const myHandle = `@${user.username.toLowerCase()}`;
+            const mentionedMe = newIncoming.some((m) => {
+              const lower = m.content.toLowerCase();
+              return lower.includes(myHandle) || lower.includes('@everyone') || lower.includes('@here');
+            });
+            if (mentionedMe) playMentionSound();
+            else playMessageReceivedSound();
+          }
+          markTargetRead(targetId);
+        }
+        prevMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
+      }
       setMessages(nextMsgs);
       setLoadingMessages(false);
     });
     return () => {
       unsub();
     };
-  }, [user?.id, nav]);
+  }, [user?.id, nav, servers, user]);
 
   // Redirect non-owners away from Owner Panel and fetch overview for verified owners
   useEffect(() => {
@@ -820,6 +1104,9 @@ export default function App() {
       .catch(() => {});
     fetchInquiries()
       .then(setOwnerInquiries)
+      .catch(() => {});
+    fetchUserReports()
+      .then(setOwnerReports)
       .catch(() => {});
   }, [user?.isOwner, nav.kind, servers, users, quests, giveaways]);
 
@@ -844,11 +1131,61 @@ export default function App() {
     };
   }, []);
 
+  // Apply real-time presence staleness timeout across the entire app so closed tabs show offline
+  const effectiveUsers = useMemo(() => {
+    return users.map((u) => {
+      if (user && u.id === user.id) {
+        return { ...u, isOnline: user.status !== 'invisible' };
+      }
+      return {
+        ...u,
+        isOnline: isUserEffectivelyOnline(u, presenceNowMs),
+      };
+    });
+  }, [users, user, presenceNowMs]);
+
   const userMap = useMemo(() => {
     const map = new Map<string, PublicUser>();
-    for (const u of users) map.set(u.id, u);
+    for (const u of effectiveUsers) map.set(u.id, u);
     return map;
-  }, [users]);
+  }, [effectiveUsers]);
+
+  // Compute unread & mention badges per channel and DM thread
+  const channelUnreadMap = useMemo(() => {
+    const map = new Map<string, { unread: boolean; mentions: number }>();
+    if (!user) return map;
+    const myHandle = `@${user.username.toLowerCase()}`;
+    const activeChannelId = nav.kind === 'server' ? nav.channelId : '';
+    for (const msg of serverRecentMsgs) {
+      if (msg.targetId === activeChannelId) continue;
+      if (msg.authorId === user.id) continue;
+      const lastRead = lastReadMap[msg.targetId] || '';
+      if (!lastRead || msg.createdAt > lastRead) {
+        const prev = map.get(msg.targetId) || { unread: false, mentions: 0 };
+        const lower = (msg.content || '').toLowerCase();
+        const isMention = lower.includes(myHandle) || lower.includes('@everyone') || lower.includes('@here');
+        map.set(msg.targetId, {
+          unread: true,
+          mentions: prev.mentions + (isMention ? 1 : 0),
+        });
+      }
+    }
+    return map;
+  }, [serverRecentMsgs, lastReadMap, user, nav]);
+
+  const unreadDmThreadIds = useMemo(() => {
+    const set = new Set<string>();
+    const activeThreadId = nav.kind === 'dm' ? nav.threadId : '';
+    for (const t of dmThreads) {
+      if (t.id === activeThreadId) continue;
+      if (mutedChannelIds.includes(t.id)) continue;
+      const lastRead = lastReadMap[t.id] || '';
+      if (!lastRead || t.lastMessageAt > lastRead) {
+        set.add(t.id);
+      }
+    }
+    return set;
+  }, [dmThreads, lastReadMap, mutedChannelIds, nav]);
 
   const mergedShopItems = useMemo(() => {
     const map = new Map<string, ShopItem>();
@@ -893,12 +1230,24 @@ export default function App() {
     nav.kind === 'server' || nav.kind === 'leaderboard' || (nav.kind === 'squads' && nav.serverId)
       ? servers.find((s) => s.id === (nav as { serverId?: string }).serverId) ?? null
       : null;
+  const viewableChannels = useMemo(() => {
+    if (!user || !activeServer) return [];
+    return getViewableChannels(user, activeServer);
+  }, [user, activeServer]);
   const activeChannel =
     nav.kind === 'server' && activeServer
-      ? activeServer.channels.find((c) => c.id === nav.channelId) ?? activeServer.channels[0] ?? null
+      ? viewableChannels.find((c) => c.id === nav.channelId) ?? viewableChannels[0] ?? null
       : null;
   const activeDmThread =
     nav.kind === 'dm' ? dmThreads.find((t) => t.id === nav.threadId) ?? null : null;
+
+  useEffect(() => {
+    if (nav.kind !== 'server' || !activeServer || !user) return;
+    if (viewableChannels.length === 0) return;
+    if (!viewableChannels.some((c) => c.id === nav.channelId)) {
+      setNav({ kind: 'server', serverId: activeServer.id, channelId: viewableChannels[0].id });
+    }
+  }, [nav, activeServer, user, viewableChannels]);
 
   const isHomeSection =
     nav.kind === 'friends' ||
@@ -968,8 +1317,360 @@ export default function App() {
   const boostTargetServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
   const settingsServer = settingsServerId ? servers.find((s) => s.id === settingsServerId) ?? null : null;
 
+  // --- Multi-Person WebRTC Voice Room Engine ---
+  const cleanupVoiceConnections = useCallback(() => {
+    voicePeersRef.current.forEach((pc) => {
+      try {
+        pc.close();
+      } catch {
+        // ignore
+      }
+    });
+    voicePeersRef.current.clear();
+    if (voiceLocalStreamRef.current) {
+      voiceLocalStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceLocalStreamRef.current = null;
+    }
+    voiceRemoteStreamsRef.current = {};
+    setVoiceLocalStream(null);
+    setVoiceRemoteStreams({});
+    setVoiceSpeakingIds(new Set());
+  }, []);
+
+  const ensureVoicePeerConnection = useCallback(
+    (channelId: string, myUid: string, peerId: string) => {
+      const existing = voicePeersRef.current.get(peerId);
+      if (existing) return existing;
+      const pc = new RTCPeerConnection(VOICE_ICE_SERVERS);
+      const local = voiceLocalStreamRef.current;
+      if (local) {
+        local.getTracks().forEach((track) => {
+          pc.addTrack(track, local);
+        });
+      }
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          void sendVoiceSignal(channelId, myUid, peerId, 'ice', ev.candidate.toJSON());
+        }
+      };
+      pc.ontrack = (ev) => {
+        const stream = ev.streams[0];
+        if (!stream) return;
+        voiceRemoteStreamsRef.current = { ...voiceRemoteStreamsRef.current, [peerId]: stream };
+        setVoiceRemoteStreams({ ...voiceRemoteStreamsRef.current });
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+          pc.close();
+          voicePeersRef.current.delete(peerId);
+          const next = { ...voiceRemoteStreamsRef.current };
+          delete next[peerId];
+          voiceRemoteStreamsRef.current = next;
+          setVoiceRemoteStreams(next);
+        }
+      };
+      voicePeersRef.current.set(peerId, pc);
+      return pc;
+    },
+    []
+  );
+
+  // Sync WebRTC mesh offers/answers/ICE whenever activeVoiceRoom or room participants change
+  useEffect(() => {
+    if (!activeVoiceRoom || !user?.id) return;
+    const { channelId } = activeVoiceRoom;
+    const myUid = user.id;
+
+    const unsub = subscribeVoiceSignals(channelId, myUid, async (sig) => {
+      if (!sig.fromUserId || sig.fromUserId === myUid) return;
+      try {
+        const parsed = JSON.parse(sig.payload);
+        const pc = ensureVoicePeerConnection(channelId, myUid, sig.fromUserId);
+        if (sig.kind === 'offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(parsed));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await sendVoiceSignal(channelId, myUid, sig.fromUserId, 'answer', answer);
+        } else if (sig.kind === 'answer') {
+          if (pc.signalingState === 'have-local-offer') {
+            await pc.setRemoteDescription(new RTCSessionDescription(parsed));
+          }
+        } else if (sig.kind === 'ice') {
+          await pc.addIceCandidate(new RTCIceCandidate(parsed));
+        }
+      } catch {
+        // ignore transient SDP/ICE races
+      } finally {
+        void deleteVoiceSignal(channelId, sig.id);
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [activeVoiceRoom?.channelId, user?.id, ensureVoicePeerConnection]);
+
+  // Initiate offers deterministically (higher uid offers to lower uid) when members join/leave
+  useEffect(() => {
+    if (!activeVoiceRoom || !user?.id) return;
+    const { channelId } = activeVoiceRoom;
+    const myUid = user.id;
+    const members = voicePresence[channelId] || [];
+
+    // Close connections for peers who left
+    for (const [peerId, pc] of voicePeersRef.current.entries()) {
+      if (!members.includes(peerId)) {
+        pc.close();
+        voicePeersRef.current.delete(peerId);
+        const next = { ...voiceRemoteStreamsRef.current };
+        delete next[peerId];
+        voiceRemoteStreamsRef.current = next;
+        setVoiceRemoteStreams(next);
+      }
+    }
+
+    // Create connections for new peers
+    members.forEach((peerId) => {
+      if (peerId === myUid) return;
+      if (voicePeersRef.current.has(peerId)) return;
+      const pc = ensureVoicePeerConnection(channelId, myUid, peerId);
+      if (myUid > peerId) {
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+          .then((offer) => sendVoiceSignal(channelId, myUid, peerId, 'offer', offer))
+          .catch(() => {});
+      }
+    });
+  }, [activeVoiceRoom?.channelId, voicePresence, user?.id, ensureVoicePeerConnection]);
+
+  // Lightweight audio speaking level detector for active voice room
+  useEffect(() => {
+    if (!activeVoiceRoom || !user?.id) return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    let ctx: AudioContext | null = null;
+    try {
+      ctx = new AudioCtx();
+    } catch {
+      return;
+    }
+    const analysers = new Map<string, { analyser: AnalyserNode; data: Uint8Array<ArrayBuffer> }>();
+    const attach = (id: string, stream: MediaStream | null) => {
+      if (!ctx || !stream || stream.getAudioTracks().length === 0) return;
+      if (analysers.has(id)) return;
+      try {
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        analysers.set(id, { analyser, data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)) });
+      } catch {
+        // ignore audio graph errors
+      }
+    };
+    attach(user.id, voiceLocalStream);
+    Object.entries(voiceRemoteStreams).forEach(([pid, stream]) => attach(pid, stream));
+
+    const timer = window.setInterval(() => {
+      const next = new Set<string>();
+      analysers.forEach(({ analyser, data }, id) => {
+        analyser.getByteFrequencyData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) sum += data[i];
+        const avg = sum / (data.length || 1);
+        if (avg > 18) next.add(id);
+      });
+      setVoiceSpeakingIds((prev) => {
+        if (prev.size === next.size && [...prev].every((v) => next.has(v))) return prev;
+        return next;
+      });
+    }, 160);
+
+    return () => {
+      window.clearInterval(timer);
+      ctx?.close().catch(() => {});
+    };
+  }, [activeVoiceRoom?.channelId, voiceLocalStream, voiceRemoteStreams, user?.id]);
+
+  // Clean up voice room on unmount or logout
+  useEffect(() => {
+    return () => {
+      const room = activeVoiceRoomRef.current;
+      const uid = auth.currentUser?.uid;
+      if (room && uid) {
+        void leaveVoiceRoom(uid, room.serverId, room.channelId);
+      }
+      cleanupVoiceConnections();
+    };
+  }, [cleanupVoiceConnections]);
+
+  async function handleJoinOrLeaveVoice(srv: ServerItem, chId: string, chName: string) {
+    if (!user) return;
+    const currentlyHere = activeVoiceRoom?.channelId === chId;
+    if (currentlyHere) {
+      await handleLeaveVoiceRoom();
+      return;
+    }
+    if (activeVoiceRoom) {
+      await leaveVoiceRoom(user.id, activeVoiceRoom.serverId, activeVoiceRoom.channelId);
+      cleanupVoiceConnections();
+    }
+    let stream: MediaStream | null = null;
+    let listenOnlyNote: string | undefined;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch {
+      listenOnlyNote = 'Listen-only (no mic)';
+    }
+    voiceLocalStreamRef.current = stream;
+    setVoiceLocalStream(stream);
+    const nextRoom: ActiveVoiceRoom = {
+      serverId: srv.id,
+      serverName: srv.name,
+      channelId: chId,
+      channelName: chName,
+      joinedAt: new Date().toISOString(),
+      expanded: true,
+      muted: !stream,
+      deafened: false,
+      videoEnabled: false,
+      listenOnlyNote,
+    };
+    setActiveVoiceRoom(nextRoom);
+    await joinVoiceRoom(user.id, srv.id, chId, {
+      muted: nextRoom.muted,
+      deafened: false,
+      video: false,
+    });
+    playJoinVoiceSound();
+    notify(listenOnlyNote ? `Joined ${chName} in listen-only mode` : `Connected to ${chName}`);
+  }
+
+  async function handleLeaveVoiceRoom() {
+    const room = activeVoiceRoom;
+    if (!room || !user) return;
+    setActiveVoiceRoom(null);
+    cleanupVoiceConnections();
+    await leaveVoiceRoom(user.id, room.serverId, room.channelId);
+    playLeaveVoiceSound();
+    notify(`Left ${room.channelName}`);
+  }
+
+  async function handleToggleVoiceMute() {
+    if (!activeVoiceRoom || !user) return;
+    const nextMuted = !activeVoiceRoom.muted;
+    if (voiceLocalStreamRef.current) {
+      voiceLocalStreamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = !nextMuted;
+      });
+    }
+    const nextDeafened = nextMuted ? activeVoiceRoom.deafened : false;
+    setActiveVoiceRoom((prev) =>
+      prev ? { ...prev, muted: nextMuted, deafened: nextDeafened } : prev
+    );
+    await updateVoiceRoomState(user.id, activeVoiceRoom.serverId, activeVoiceRoom.channelId, {
+      muted: nextMuted,
+      deafened: nextDeafened,
+      video: activeVoiceRoom.videoEnabled,
+    });
+  }
+
+  async function handleToggleVoiceDeafen() {
+    if (!activeVoiceRoom || !user) return;
+    const nextDeafened = !activeVoiceRoom.deafened;
+    const nextMuted = nextDeafened ? true : false;
+    if (voiceLocalStreamRef.current) {
+      voiceLocalStreamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = !nextMuted;
+      });
+    }
+    setActiveVoiceRoom((prev) =>
+      prev ? { ...prev, deafened: nextDeafened, muted: nextMuted } : prev
+    );
+    await updateVoiceRoomState(user.id, activeVoiceRoom.serverId, activeVoiceRoom.channelId, {
+      muted: nextMuted,
+      deafened: nextDeafened,
+      video: activeVoiceRoom.videoEnabled,
+    });
+  }
+
+  async function handleToggleVoiceVideo() {
+    if (!activeVoiceRoom || !user) return;
+    const turningOn = !activeVoiceRoom.videoEnabled;
+    if (turningOn) {
+      try {
+        const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        const camTrack = camStream.getVideoTracks()[0];
+        if (!camTrack) return;
+        let combined = voiceLocalStreamRef.current;
+        if (combined) {
+          combined.getVideoTracks().forEach((t) => {
+            t.stop();
+            combined!.removeTrack(t);
+          });
+          combined.addTrack(camTrack);
+        } else {
+          combined = new MediaStream([camTrack]);
+          voiceLocalStreamRef.current = combined;
+        }
+        setVoiceLocalStream(new MediaStream(combined.getTracks()));
+        voicePeersRef.current.forEach((pc, peerId) => {
+          const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+          if (sender) {
+            void sender.replaceTrack(camTrack);
+          } else {
+            pc.addTrack(camTrack, combined!);
+            if (user.id > peerId) {
+              pc.createOffer()
+                .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+                .then((offer) => sendVoiceSignal(activeVoiceRoom.channelId, user.id, peerId, 'offer', offer))
+                .catch(() => {});
+            }
+          }
+        });
+        setActiveVoiceRoom((prev) => (prev ? { ...prev, videoEnabled: true } : prev));
+        await updateVoiceRoomState(user.id, activeVoiceRoom.serverId, activeVoiceRoom.channelId, {
+          muted: activeVoiceRoom.muted,
+          deafened: activeVoiceRoom.deafened,
+          video: true,
+        });
+      } catch {
+        notify('Camera permission denied or unavailable.', 'err');
+      }
+    } else {
+      if (voiceLocalStreamRef.current) {
+        voiceLocalStreamRef.current.getVideoTracks().forEach((t) => {
+          t.stop();
+          voiceLocalStreamRef.current!.removeTrack(t);
+        });
+        setVoiceLocalStream(new MediaStream(voiceLocalStreamRef.current.getTracks()));
+      }
+      setActiveVoiceRoom((prev) => (prev ? { ...prev, videoEnabled: false } : prev));
+      await updateVoiceRoomState(user.id, activeVoiceRoom.serverId, activeVoiceRoom.channelId, {
+        muted: activeVoiceRoom.muted,
+        deafened: activeVoiceRoom.deafened,
+        video: false,
+      });
+    }
+  }
+
+  async function handleToggleBlockUser(targetUserId: string) {
+    if (!user) return;
+    const wasBlocked = (user.preferences?.blockedUserIds || []).includes(targetUserId);
+    const updated = await toggleBlockedUser(user, targetUserId);
+    setUser(updated);
+    notify(wasBlocked ? 'User unblocked.' : 'User blocked.');
+  }
+
   // --- Handlers ---
   async function handleLogout() {
+    if (activeVoiceRoom && user) {
+      await leaveVoiceRoom(user.id, activeVoiceRoom.serverId, activeVoiceRoom.channelId);
+      setActiveVoiceRoom(null);
+      cleanupVoiceConnections();
+    }
     await signOutStrike();
     setUser(null);
     setShowUserSettings(false);
@@ -987,7 +1688,13 @@ export default function App() {
     content: string,
     gifId?: string | null,
     imageUrl?: string | null,
-    attachment?: MessageAttachment | null
+    attachment?: MessageAttachment | null,
+    replyTo?: MessageReplyRef | null,
+    threadMeta?: {
+      threadParentId?: string | null;
+      threadTitle?: string | null;
+      threadTag?: string | null;
+    }
   ) {
     if (!user || (nav.kind !== 'server' && nav.kind !== 'dm')) return;
     const targetType = nav.kind === 'server' ? 'channel' : 'dm';
@@ -998,6 +1705,13 @@ export default function App() {
         targetType === 'channel' && serverId
           ? servers.find((s) => s.id === serverId) ?? null
           : null;
+      if (targetServer && targetType === 'channel') {
+        const targetCh = targetServer.channels.find((c) => c.id === targetId);
+        if (!canSendInChannel(user, targetServer, targetCh)) {
+          notify('You do not have permission to send messages in this channel.', 'err');
+          return;
+        }
+      }
       // Real pre-message Auto-Mod check (strict block mode)
       if (targetServer && targetType === 'channel' && content.trim()) {
         const modRes = await checkAndEnforceAutoMod(user, targetServer, targetId, content);
@@ -1014,12 +1728,16 @@ export default function App() {
         content,
         gifId,
         imageUrl,
-        attachment
+        attachment,
+        replyTo,
+        threadMeta
       );
       setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
+      prevMessageIdsRef.current.add(res.message.id);
+      playMessageSentSound();
       setUser(res.user);
       // Real post-message XP / leveling / custom command hooks
-      if (targetServer && targetType === 'channel' && content.trim()) {
+      if (targetServer && targetType === 'channel' && content.trim() && !threadMeta?.threadParentId) {
         void runPostMessageBotHooks(res.user, targetServer, targetId, content);
       }
     } catch (err) {
@@ -1052,6 +1770,7 @@ export default function App() {
     const msg = messages.find((m) => m.id === messageId);
     if (!msg) return;
     const updated = await toggleMessageReaction(user.id, targetType, serverId, targetId, msg, emoji);
+    playReactionSound();
     setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
   }
 
@@ -1073,26 +1792,36 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#09090B] text-white select-none">
-      {/* 1. Leftmost Server Rail (72px) */}
+      {/* 1. Leftmost Server Rail (58px mobile / 72px desktop) */}
       <nav
         aria-label="Servers"
-        className="w-[72px] shrink-0 bg-[#070709] border-r border-white/[0.06] flex flex-col items-center py-3 gap-2 overflow-y-auto"
+        className="w-[58px] sm:w-[72px] shrink-0 bg-[#070709] border-r border-white/[0.06] flex flex-col items-center py-3 gap-2 overflow-y-auto"
       >
         {/* Home / DMs Button */}
         <button
           type="button"
-          onClick={() => setNav({ kind: 'friends' })}
-          className={`relative w-12 h-12 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
+          onClick={() => {
+            setNav({ kind: 'friends' });
+            if (window.innerWidth < 768) {
+              setMobileDrawerOpen(true);
+            }
+          }}
+          className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
             isHomeSection
               ? 'ring-2 ring-[#FF6A00] rounded-xl'
               : 'hover:rounded-xl opacity-90 hover:opacity-100'
           }`}
           title="StrikeChat Home & DMs"
         >
-          <StrikeMark size={44} />
+          <StrikeMark size={38} />
+          {unreadDmThreadIds.size > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 border-2 border-[#070709] text-[10px] font-bold text-white flex items-center justify-center">
+              {unreadDmThreadIds.size}
+            </span>
+          )}
         </button>
 
-        <div className="w-8 h-px bg-white/10 my-1 shrink-0" />
+        <div className="w-7 sm:w-8 h-px bg-white/10 my-1 shrink-0" />
 
         {/* Server Icons */}
         {servers.map((srv) => {
@@ -1105,9 +1834,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const firstText = srv.channels.find((c) => c.type === 'text') ?? srv.channels[0];
+                  const srvViewable = getViewableChannels(user, srv);
+                  const firstText =
+                    srvViewable.find((c) => c.type === 'text') ??
+                    srvViewable[0] ??
+                    srv.channels[0];
                   if (firstText) {
                     setNav({ kind: 'server', serverId: srv.id, channelId: firstText.id });
+                  }
+                  if (window.innerWidth < 768) {
+                    setMobileDrawerOpen(true);
                   }
                 }}
                 onContextMenu={(e) => {
@@ -1120,7 +1856,7 @@ export default function App() {
                   });
                 }}
                 style={{ backgroundColor: srv.iconUrl ? 'transparent' : srv.iconColor }}
-                className={`w-12 h-12 flex items-center justify-center font-display font-extrabold text-sm overflow-hidden transition-all cursor-pointer ${
+                className={`w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center font-display font-extrabold text-xs sm:text-sm overflow-hidden transition-all cursor-pointer ${
                   srv.iconColor.toLowerCase() === '#ffffff' ? 'text-zinc-950' : 'text-white'
                 } ${
                   active
@@ -1143,7 +1879,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setShowCreateServer(true)}
-          className="w-12 h-12 rounded-3xl hover:rounded-xl bg-[#141418] hover:bg-[#FF6A00] text-[#FF6A00] hover:text-white border border-white/[0.08] flex items-center justify-center transition-all cursor-pointer shrink-0"
+          className="w-11 h-11 sm:w-12 sm:h-12 rounded-3xl hover:rounded-xl bg-[#141418] hover:bg-[#FF6A00] text-[#FF6A00] hover:text-white border border-white/[0.08] flex items-center justify-center transition-all cursor-pointer shrink-0"
           title="Create or Join a Server"
         >
           <Plus className="w-5 h-5" />
@@ -1151,11 +1887,14 @@ export default function App() {
 
         {/* Bottom quick links */}
         <div className="mt-auto pt-3 flex flex-col items-center gap-2 shrink-0">
-          <div className="w-8 h-px bg-white/10" />
+          <div className="w-7 sm:w-8 h-px bg-white/10" />
           <button
             type="button"
-            onClick={() => setNav({ kind: 'shop' })}
-            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+            onClick={() => {
+              setNav({ kind: 'shop' });
+              setMobileDrawerOpen(false);
+            }}
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
               nav.kind === 'shop'
                 ? 'bg-[#FF6A00] text-white'
                 : 'bg-[#141418] text-zinc-400 hover:text-white'
@@ -1166,8 +1905,11 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setNav({ kind: 'quests' })}
-            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+            onClick={() => {
+              setNav({ kind: 'quests' });
+              setMobileDrawerOpen(false);
+            }}
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
               nav.kind === 'quests'
                 ? 'bg-[#FF6A00] text-white'
                 : 'bg-[#141418] text-zinc-400 hover:text-white'
@@ -1179,8 +1921,11 @@ export default function App() {
           {user.isOwner && (
             <button
               type="button"
-              onClick={() => setNav({ kind: 'owner' })}
-              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              onClick={() => {
+                setNav({ kind: 'owner' });
+                setMobileDrawerOpen(false);
+              }}
+              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                 nav.kind === 'owner'
                   ? 'bg-[#FF6A00] text-white'
                   : 'bg-[#141418] text-zinc-400 hover:text-[#FF8A33]'
@@ -1193,25 +1938,53 @@ export default function App() {
         </div>
       </nav>
 
-      {/* 2. Secondary Navigation Sidebar (240px) */}
-      <aside className="hidden md:flex flex-col w-60 shrink-0 bg-[#101014] border-r border-white/[0.06] min-h-0">
+      {/* Mobile Navigation Backdrop */}
+      {mobileDrawerOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/65 backdrop-blur-[2px] md:hidden"
+          onClick={() => setMobileDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* 2. Secondary Navigation Sidebar (240px desktop / slide-over drawer mobile) */}
+      <aside
+        className={`${
+          mobileDrawerOpen
+            ? 'fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] shadow-2xl'
+            : 'hidden'
+        } md:static md:z-auto md:flex md:w-60 md:shadow-none flex-col shrink-0 bg-[#101014] border-r border-white/[0.06] min-h-0`}
+      >
         {isHomeSection ? (
           <>
-            <div className="h-14 shrink-0 px-4 border-b border-white/[0.07] flex items-center justify-between">
+            <div className="h-14 shrink-0 px-4 border-b border-white/[0.07] flex items-center justify-between gap-2">
               <span className="font-display font-extrabold text-white tracking-tight text-lg">
                 StrikeChat
               </span>
-              <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-[#FF8A33]">
-                <SparkIcon className="w-3.5 h-3.5" />
-                {user.isOwner ? '∞' : user.sparks.toLocaleString()}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-[#FF8A33]">
+                  <SparkIcon className="w-3.5 h-3.5" />
+                  {user.isOwner ? '∞' : user.sparks.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="md:hidden p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="Close navigation menu"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-2.5 space-y-5">
               <div className="space-y-0.5">
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'friends' })}
+                  onClick={() => {
+                    setNav({ kind: 'friends' });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     nav.kind === 'friends'
                       ? 'bg-[#FF6A00]/15 text-white'
@@ -1223,7 +1996,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'squads' })}
+                  onClick={() => {
+                    setNav({ kind: 'squads' });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     nav.kind === 'squads' && !nav.serverId
                       ? 'bg-[#FF6A00]/15 text-white'
@@ -1235,7 +2011,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'shop' })}
+                  onClick={() => {
+                    setNav({ kind: 'shop' });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     nav.kind === 'shop'
                       ? 'bg-[#FF6A00]/15 text-white'
@@ -1247,7 +2026,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'quests' })}
+                  onClick={() => {
+                    setNav({ kind: 'quests' });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     nav.kind === 'quests'
                       ? 'bg-[#FF6A00]/15 text-white'
@@ -1259,7 +2041,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'player' })}
+                  onClick={() => {
+                    setNav({ kind: 'player' });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     nav.kind === 'player'
                       ? 'bg-[#FF6A00]/15 text-white'
@@ -1272,7 +2057,10 @@ export default function App() {
                 {user.isOwner && (
                   <button
                     type="button"
-                    onClick={() => setNav({ kind: 'owner' })}
+                    onClick={() => {
+                      setNav({ kind: 'owner' });
+                      setMobileDrawerOpen(false);
+                    }}
                     className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                       nav.kind === 'owner'
                         ? 'bg-[#FF6A00]/15 text-white'
@@ -1297,7 +2085,10 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setNav({ kind: item.id })}
+                    onClick={() => {
+                      setNav({ kind: item.id });
+                      setMobileDrawerOpen(false);
+                    }}
                     className={`cursor-pointer transition-colors ${
                       nav.kind === item.id ? 'text-[#FF8A33]' : 'hover:text-white'
                     }`}
@@ -1312,7 +2103,10 @@ export default function App() {
                   <span>Direct Messages</span>
                   <button
                     type="button"
-                    onClick={() => setNav({ kind: 'friends' })}
+                    onClick={() => {
+                      setNav({ kind: 'friends' });
+                      setMobileDrawerOpen(false);
+                    }}
                     className="hover:text-white cursor-pointer"
                     title="Start a DM"
                   >
@@ -1321,7 +2115,7 @@ export default function App() {
                 </div>
                 {dmThreads.length === 0 ? (
                   <p className="px-3 py-2 text-xs text-zinc-500">
-                    No conversations yet. Message a friend from Friends.
+                    No conversations yet. Message anyone from Friends or DMs.
                   </p>
                 ) : (
                   <div className="space-y-0.5">
@@ -1330,26 +2124,38 @@ export default function App() {
                       const other = userMap.get(otherId);
                       if (!other) return null;
                       const active = nav.kind === 'dm' && nav.threadId === thread.id;
+                      const isUnread = unreadDmThreadIds.has(thread.id);
+                      const isMuted = mutedChannelIds.includes(thread.id);
                       return (
                         <button
                           key={thread.id}
                           type="button"
-                          onClick={() => setNav({ kind: 'dm', threadId: thread.id })}
+                          onClick={() => {
+                            setNav({ kind: 'dm', threadId: thread.id });
+                            markTargetRead(thread.id);
+                            setMobileDrawerOpen(false);
+                          }}
                           className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                             active
                               ? 'bg-white/10 text-white'
+                              : isMuted
+                              ? 'text-zinc-500 opacity-65 hover:opacity-100 hover:bg-white/[0.04]'
                               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
                           }`}
                         >
                           <StrikeAvatar user={other} shopItems={mergedShopItems} size="sm" showPresence />
                           <div className="min-w-0 flex-1">
-                            <div className="text-xs font-medium truncate text-white">
-                              {other.displayName}
+                            <div className={`text-xs truncate flex items-center gap-1.5 ${isUnread ? 'font-bold text-white' : 'font-medium text-white'}`}>
+                              <span className="truncate">{other.displayName}</span>
+                              {isMuted && <BellOff className="w-3 h-3 text-zinc-500 shrink-0" />}
                             </div>
                             <div className="text-[11px] text-zinc-500 truncate">
                               @{other.username}
                             </div>
                           </div>
+                          {isUnread && (
+                            <span className="w-2 h-2 rounded-full bg-[#FF6A00] shrink-0" />
+                          )}
                         </button>
                       );
                     })}
@@ -1369,14 +2175,27 @@ export default function App() {
                   {activeServer.boostCount} boosts · {activeServer.memberIds.length} members
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSettingsServerId(activeServer.id)}
-                className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-                title="Server Settings"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsServerId(activeServer.id);
+                    setMobileDrawerOpen(false);
+                  }}
+                  className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                  title="Server Settings"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="md:hidden p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                  aria-label="Close channel menu"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="px-2.5 pt-2.5 pb-1 grid grid-cols-2 gap-1.5">
@@ -1403,7 +2222,10 @@ export default function App() {
               <div className="space-y-0.5 pb-2 border-b border-white/[0.06]">
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'leaderboard', serverId: activeServer.id })}
+                  onClick={() => {
+                    setNav({ kind: 'leaderboard', serverId: activeServer.id });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                     nav.kind === 'leaderboard'
                       ? 'bg-[#FF6A00]/15 text-white font-medium'
@@ -1415,7 +2237,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNav({ kind: 'squads', serverId: activeServer.id })}
+                  onClick={() => {
+                    setNav({ kind: 'squads', serverId: activeServer.id });
+                    setMobileDrawerOpen(false);
+                  }}
                   className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                     nav.kind === 'squads' && nav.serverId === activeServer.id
                       ? 'bg-[#FF6A00]/15 text-white font-medium'
@@ -1434,62 +2259,143 @@ export default function App() {
                 </div>
                 <div className="space-y-0.5">
                   {activeServer.channels
-                    .filter((c) => c.type === 'text')
+                    .filter((c) => c.type === 'text' && canViewChannel(user, activeServer, c))
                     .map((ch) => {
                       const active = activeChannel?.id === ch.id;
+                      const isRestricted = Boolean(ch.isPrivate || ch.everyoneCanView === false);
+                      const isMuted =
+                        mutedChannelIds.includes(ch.id) || mutedServerIds.includes(activeServer.id);
+                      const unreadInfo = channelUnreadMap.get(ch.id);
+                      const showUnreadDot = Boolean(unreadInfo?.unread && !active && !isMuted);
+                      const mentionCount = !active ? unreadInfo?.mentions || 0 : 0;
                       return (
                         <button
                           key={ch.id}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
                             setNav({
                               kind: 'server',
                               serverId: activeServer.id,
                               channelId: ch.id,
-                            })
-                          }
-                          className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                            });
+                            markTargetRead(ch.id);
+                            setMobileDrawerOpen(false);
+                          }}
+                          className={`relative w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                             active
                               ? 'bg-[#FF6A00]/15 text-white font-medium'
+                              : isMuted
+                              ? 'text-zinc-600 hover:text-zinc-300 hover:bg-white/[0.04]'
+                              : showUnreadDot
+                              ? 'text-white font-semibold hover:bg-white/[0.06]'
                               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
                           }`}
                         >
+                          {showUnreadDot && (
+                            <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1.5 h-3.5 rounded-r-full bg-white" />
+                          )}
                           <ChannelIcon channel={ch} active={active} />
-                          <span className="truncate">{ch.name}</span>
+                          <span className="truncate flex-1 text-left">{ch.name}</span>
+                          {isMuted && <BellOff className="w-3 h-3 shrink-0 text-zinc-600" />}
+                          {isRestricted && (
+                            <Lock className="w-3 h-3 shrink-0 text-amber-400/80" />
+                          )}
+                          {mentionCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-[10px] font-bold text-white leading-none shrink-0">
+                              {mentionCount}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
                 </div>
               </div>
 
-              {/* Voice Lounges */}
+              {/* Forum Channels */}
+              {activeServer.channels.some((c) => c.type === 'forum' && canViewChannel(user, activeServer, c)) && (
+                <div>
+                  <div className="px-2 mb-1 text-[11px] font-semibold text-zinc-500">
+                    Forums
+                  </div>
+                  <div className="space-y-0.5">
+                    {activeServer.channels
+                      .filter((c) => c.type === 'forum' && canViewChannel(user, activeServer, c))
+                      .map((ch) => {
+                        const active = activeChannel?.id === ch.id;
+                        const isMuted =
+                          mutedChannelIds.includes(ch.id) || mutedServerIds.includes(activeServer.id);
+                        const unreadInfo = channelUnreadMap.get(ch.id);
+                        const mentionCount = !active ? unreadInfo?.mentions || 0 : 0;
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => {
+                              setNav({
+                                kind: 'server',
+                                serverId: activeServer.id,
+                                channelId: ch.id,
+                              });
+                              markTargetRead(ch.id);
+                              setMobileDrawerOpen(false);
+                            }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#FF6A00]/15 text-white font-medium'
+                                : isMuted
+                                ? 'text-zinc-600 hover:text-zinc-300 hover:bg-white/[0.04]'
+                                : unreadInfo?.unread
+                                ? 'text-white font-semibold hover:bg-white/[0.06]'
+                                : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                            }`}
+                          >
+                            <ChannelIcon channel={ch} active={active} />
+                            <span className="truncate flex-1 text-left">{ch.name}</span>
+                            {isMuted && <BellOff className="w-3 h-3 shrink-0 text-zinc-600" />}
+                            {mentionCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-[10px] font-bold text-white leading-none shrink-0">
+                                {mentionCount}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              {/* Voice Lounges (Live Multi-Person WebRTC) */}
               <div>
                 <div className="px-2 mb-1 text-[11px] font-semibold text-zinc-500">
                   Voice Lounges
                 </div>
                 <div className="space-y-1">
                   {activeServer.channels
-                    .filter((c) => c.type === 'voice')
+                    .filter((c) => c.type === 'voice' && canViewChannel(user, activeServer, c))
                     .map((ch) => {
                       const membersInRoom = voicePresence[ch.id] ?? [];
-                      const amInRoom = membersInRoom.includes(user.id);
+                      const amInRoom = activeVoiceRoom?.channelId === ch.id || membersInRoom.includes(user.id);
+                      const isRestricted = Boolean(ch.isPrivate || ch.everyoneCanView === false);
+                      const roomStates = voiceStates[ch.id] || {};
                       return (
                         <div key={ch.id}>
                           <button
                             type="button"
-                            onClick={async () => {
-                              const res = await toggleVoiceChannel(user.id, activeServer.id, ch.id, voicePresence);
-                              notify(res.joined ? `Joined ${ch.name}` : `Left ${ch.name}`);
+                            onClick={() => {
+                              void handleJoinOrLeaveVoice(activeServer, ch.id, ch.name);
                             }}
                             className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                               amInRoom
-                                ? 'bg-[#FF6A00]/20 text-white font-medium'
+                                ? 'bg-emerald-500/15 text-emerald-200 font-medium border border-emerald-500/25'
                                 : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
                               <ChannelIcon channel={ch} active={amInRoom} />
                               <span className="truncate">{ch.name}</span>
+                              {isRestricted && (
+                                <Lock className="w-3 h-3 shrink-0 text-amber-400/80" />
+                              )}
                             </span>
                             <span className="flex items-center gap-1.5 shrink-0">
                               {amInRoom && (
@@ -1513,7 +2419,7 @@ export default function App() {
                                 </span>
                               )}
                               {membersInRoom.length > 0 && (
-                                <span className="text-[11px] font-mono-tabular text-[#FF8A33]">
+                                <span className="text-[11px] font-mono-tabular text-emerald-400">
                                   {membersInRoom.length}
                                 </span>
                               )}
@@ -1524,10 +2430,17 @@ export default function App() {
                               {membersInRoom.map((uid) => {
                                 const member = userMap.get(uid);
                                 if (!member) return null;
+                                const pState = roomStates[uid];
+                                const speaking = voiceSpeakingIds.has(uid);
                                 return (
-                                  <div key={uid} className="flex items-center gap-2 text-xs text-zinc-300">
-                                    <StrikeAvatar user={member} shopItems={mergedShopItems} size="xs" />
-                                    <span className="truncate">{member.displayName}</span>
+                                  <div key={uid} className="flex items-center gap-2 text-xs text-zinc-300 pr-2">
+                                    <span className={speaking ? 'ring-2 ring-emerald-400 rounded-full' : ''}>
+                                      <StrikeAvatar user={member} shopItems={mergedShopItems} size="xs" />
+                                    </span>
+                                    <span className="truncate flex-1">{member.displayName}</span>
+                                    {pState?.deafened && <HeadphoneOff className="w-3 h-3 text-red-400 shrink-0" />}
+                                    {pState?.muted && !pState?.deafened && <MicOff className="w-3 h-3 text-red-400 shrink-0" />}
+                                    {pState?.video && <Video className="w-3 h-3 text-[#FF8A33] shrink-0" />}
                                   </div>
                                 );
                               })}
@@ -1542,12 +2455,27 @@ export default function App() {
           </>
         ) : null}
 
+        {/* Discord-style Voice Connected Dock Bar */}
+        {activeVoiceRoom && (
+          <VoiceDockBar
+            room={activeVoiceRoom}
+            memberCount={(voicePresence[activeVoiceRoom.channelId] || [user.id]).length}
+            onToggleExpand={() =>
+              setActiveVoiceRoom((prev) => (prev ? { ...prev, expanded: !prev.expanded } : prev))
+            }
+            onToggleMute={() => void handleToggleVoiceMute()}
+            onToggleDeafen={() => void handleToggleVoiceDeafen()}
+            onToggleVideo={() => void handleToggleVoiceVideo()}
+            onDisconnect={() => void handleLeaveVoiceRoom()}
+          />
+        )}
+
         {/* Bottom Current User Strip */}
-        <div className="h-[60px] shrink-0 px-2.5 bg-[#0A0A0D] border-t border-white/[0.07] flex items-center justify-between gap-2">
+        <div className="h-[60px] shrink-0 px-2.5 bg-[#0A0A0D] border-t border-white/[0.07] flex items-center justify-between gap-1">
           <button
             type="button"
             onClick={() => setShowUserSettings(true)}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left px-1.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
+            className="flex items-center gap-2 min-w-0 flex-1 text-left px-1.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
             <StrikeAvatar user={user} shopItems={mergedShopItems} size="sm" showPresence />
             <div className="min-w-0 flex-1">
@@ -1561,10 +2489,38 @@ export default function App() {
               )}
             </div>
           </button>
+          {activeVoiceRoom && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleToggleVoiceMute()}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  activeVoiceRoom.muted
+                    ? 'bg-red-500/20 text-red-400'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/10'
+                }`}
+                title={activeVoiceRoom.muted ? 'Unmute Mic' : 'Mute Mic'}
+              >
+                {activeVoiceRoom.muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleVoiceDeafen()}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  activeVoiceRoom.deafened
+                    ? 'bg-red-500/20 text-red-400'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/10'
+                }`}
+                title={activeVoiceRoom.deafened ? 'Undeafen' : 'Deafen'}
+              >
+                {activeVoiceRoom.deafened ? <HeadphoneOff className="w-4 h-4" /> : <Headphones className="w-4 h-4" />}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setShowUserSettings(true)}
-            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
             title="User Settings & Edit Profile"
           >
             <Settings className="w-4 h-4" />
@@ -1574,11 +2530,44 @@ export default function App() {
 
       {/* 3. Main Viewport */}
       <main className="flex-1 min-w-0 min-h-0 flex flex-col select-text">
+        {/* Persistent remote voice audio playback even when stage is minimized */}
+        {activeVoiceRoom && (
+          <VoiceRemoteAudioSink
+            remoteStreams={voiceRemoteStreams}
+            deafened={activeVoiceRoom.deafened}
+          />
+        )}
+        {/* Expandable Live Multi-Person WebRTC Voice Lounge Stage */}
+        {activeVoiceRoom && activeVoiceRoom.expanded && (
+          <VoiceRoomStage
+            room={activeVoiceRoom}
+            currentUser={user}
+            membersInRoom={(voicePresence[activeVoiceRoom.channelId] || [user.id])
+              .map((uid) => userMap.get(uid))
+              .filter((u): u is PublicUser => Boolean(u))}
+            voiceStates={voiceStates[activeVoiceRoom.channelId] || {}}
+            localStream={voiceLocalStream}
+            remoteStreams={voiceRemoteStreams}
+            speakingIds={voiceSpeakingIds}
+            shopItems={mergedShopItems}
+            onToggleMute={() => void handleToggleVoiceMute()}
+            onToggleDeafen={() => void handleToggleVoiceDeafen()}
+            onToggleVideo={() => void handleToggleVoiceVideo()}
+            onMinimize={() =>
+              setActiveVoiceRoom((prev) => (prev ? { ...prev, expanded: false } : prev))
+            }
+            onTakeScreenshot={() =>
+              void handleTakeScreenshot(null, `Voice: ${activeVoiceRoom.channelName}`)
+            }
+            onDisconnect={() => void handleLeaveVoiceRoom()}
+          />
+        )}
         {nav.kind === 'friends' && (
           <FriendsView
             currentUser={user}
-            users={users}
+            users={effectiveUsers}
             friendRequests={friendRequests}
+            dmThreads={dmThreads}
             shopItems={mergedShopItems}
             onSendFriendRequest={async (identifier) => {
               const res = await sendFriendRequest(user, identifier, friendRequests);
@@ -1593,6 +2582,7 @@ export default function App() {
               setFriendRequests((prev) =>
                 prev.map((r) => (r.id === requestId ? { ...r, status } : r))
               );
+              if (action === 'accept') playFriendAcceptSound();
               notify(
                 action === 'accept'
                   ? 'Friend request accepted.'
@@ -1602,13 +2592,44 @@ export default function App() {
               );
             }}
             onOpenDm={handleOpenDm}
+            onOpenDmThread={(threadId) => setNav({ kind: 'dm', threadId })}
+            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
           />
         )}
 
-        {(nav.kind === 'server' || nav.kind === 'dm') && (
+        {nav.kind === 'server' && activeServer && !activeChannel && (
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#0C0C10]">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="md:hidden mb-4 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/10 text-sm text-white cursor-pointer"
+            >
+              <Menu className="w-4 h-4" />
+              <span>Open Menu</span>
+            </button>
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3">
+              <Lock className="w-6 h-6 text-amber-400" />
+            </div>
+            <h2 className="font-display font-bold text-lg text-white">No Visible Channels</h2>
+            <p className="text-sm text-zinc-400 max-w-sm mt-1">
+              All channels in {activeServer.name} are private to staff or specific roles.
+            </p>
+            {(activeServer.ownerId === user.id || user.isOwner) && (
+              <button
+                type="button"
+                onClick={() => setSettingsServerId(activeServer.id)}
+                className="mt-4 px-4 py-2 rounded-lg bg-[#FF6A00] hover:bg-[#FF7D24] text-sm font-semibold text-white cursor-pointer"
+              >
+                Open Server Settings
+              </button>
+            )}
+          </div>
+        )}
+
+        {((nav.kind === 'server' && activeChannel) || nav.kind === 'dm') && (
           <ChatView
             currentUser={user}
-            users={users}
+            users={effectiveUsers}
             servers={servers}
             shopItems={mergedShopItems}
             messages={messages}
@@ -1617,6 +2638,29 @@ export default function App() {
             server={activeServer}
             channel={activeChannel}
             dmThread={activeDmThread}
+            canSend={nav.kind === 'dm' || canSendInChannel(user, activeServer, activeChannel)}
+            isChannelMuted={
+              nav.kind === 'server' && activeChannel
+                ? mutedChannelIds.includes(activeChannel.id) || (activeServer ? mutedServerIds.includes(activeServer.id) : false)
+                : nav.kind === 'dm' && activeDmThread
+                ? mutedChannelIds.includes(activeDmThread.id)
+                : false
+            }
+            onToggleMuteChannel={() => {
+              const id = nav.kind === 'server' ? activeChannel?.id : activeDmThread?.id;
+              if (id) {
+                toggleMuteChannel(id);
+                notify(
+                  mutedChannelIds.includes(id)
+                    ? 'Notifications unmuted.'
+                    : 'Notifications muted.'
+                );
+              }
+            }}
+            blockedUserIds={user.preferences?.blockedUserIds || []}
+            onToggleBlockUser={handleToggleBlockUser}
+            onOpenReport={(target) => setReportTarget(target)}
+            onOpenMobileMenu={() => setMobileDrawerOpen(true)}
             onSendMessage={handleSendMessage}
             onEditMessage={handleEditMessage}
             onDeleteMessage={handleDeleteMessage}
@@ -1723,7 +2767,7 @@ export default function App() {
         {nav.kind === 'squads' && (
           <SquadFinderView
             currentUser={user}
-            users={users}
+            users={effectiveUsers}
             squads={squads}
             servers={servers}
             activeServer={nav.serverId ? activeServer : null}
@@ -1786,6 +2830,7 @@ export default function App() {
                 if (!item) return;
                 const updated = await buyShopItem(user, item);
                 setUser(updated);
+                playShopPurchaseSound();
                 notify(`Purchased ${item.name}.`);
               } catch (err) {
                 notify(err instanceof Error ? err.message : 'Purchase failed.', 'err');
@@ -1811,6 +2856,7 @@ export default function App() {
                 if (!quest) return;
                 const res = await claimQuest(user, quest);
                 setUser(res.user);
+                playQuestClaimSound();
                 notify(`Claimed +${res.reward} Sparks.`);
               } catch (err) {
                 notify(err instanceof Error ? err.message : 'Could not claim quest.', 'err');
@@ -1849,7 +2895,7 @@ export default function App() {
         {nav.kind === 'owner' && user.isOwner && (
           <OwnerPanelView
             currentUser={user}
-            users={users}
+            users={effectiveUsers}
             shopItems={shopItems}
             quests={quests}
             giveaways={giveaways}
@@ -1923,6 +2969,19 @@ export default function App() {
               await deleteInquiry(inquiryId);
               setOwnerInquiries((prev) => prev.filter((i) => i.id !== inquiryId));
               notify('Inquiry removed.');
+            }}
+            reports={ownerReports}
+            onResolveReport={async (reportId) => {
+              await resolveUserReport(reportId);
+              setOwnerReports((prev) =>
+                prev.map((r) => (r.id === reportId ? { ...r, status: 'resolved' } : r))
+              );
+              notify('Report marked resolved.');
+            }}
+            onDeleteReport={async (reportId) => {
+              await deleteUserReport(reportId);
+              setOwnerReports((prev) => prev.filter((r) => r.id !== reportId));
+              notify('Report deleted.');
             }}
           />
         )}
@@ -2007,6 +3066,38 @@ export default function App() {
             <Settings className="w-3.5 h-3.5" />
             <span>Server Settings</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              const wasMuted = mutedServerIds.includes(contextServer.id);
+              toggleMuteServer(contextServer.id);
+              setContextMenu(null);
+              notify(wasMuted ? `Unmuted ${contextServer.name}` : `Muted ${contextServer.name}`);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            {mutedServerIds.includes(contextServer.id) ? (
+              <Bell className="w-3.5 h-3.5 text-[#FF8A33]" />
+            ) : (
+              <BellOff className="w-3.5 h-3.5 text-zinc-400" />
+            )}
+            <span>
+              {mutedServerIds.includes(contextServer.id) ? 'Unmute Server' : 'Mute Server'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const nowIso = new Date().toISOString();
+              contextServer.channels.forEach((ch) => markTargetRead(ch.id, nowIso));
+              setContextMenu(null);
+              notify(`Marked ${contextServer.name} as read.`);
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Mark as Read</span>
+          </button>
           {!contextServer.isOfficial && (
             <>
               <div className="my-1 h-px bg-white/[0.07]" />
@@ -2031,7 +3122,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await leaveServer(contextServer, user.id);
+                    await leaveServer(contextServer, user.id, user);
                     setServers((prev) => prev.filter((s) => s.id !== contextServer.id));
                     if (nav.kind === 'server' && nav.serverId === contextServer.id) {
                       setNav({ kind: 'friends' });
@@ -2055,6 +3146,8 @@ export default function App() {
         open={showUserSettings}
         user={user}
         shopItems={mergedShopItems}
+        allUsers={effectiveUsers}
+        onToggleBlock={handleToggleBlockUser}
         onClose={() => setShowUserSettings(false)}
         onUserUpdated={(updated) => setUser(updated)}
         onSaveProfile={async (updates) => {
@@ -2092,11 +3185,15 @@ export default function App() {
             prev.some((s) => s.id === res.server.id) ? prev : [...prev, res.server]
           );
           setUser(res.user);
-          setNav({
-            kind: 'server',
-            serverId: res.server.id,
-            channelId: res.server.channels[0].id,
-          });
+          const firstViewable =
+            getViewableChannels(res.user, res.server)[0] ?? res.server.channels[0];
+          if (firstViewable) {
+            setNav({
+              kind: 'server',
+              serverId: res.server.id,
+              channelId: firstViewable.id,
+            });
+          }
           notify(`Joined ${res.server.name}.`);
         }}
       />
@@ -2161,7 +3258,7 @@ export default function App() {
             : null
         }
         currentUser={user}
-        users={users}
+        users={effectiveUsers}
         initialModule={directBotDash?.initialModule}
         canEdit={Boolean(
           directBotDash &&
@@ -2188,7 +3285,7 @@ export default function App() {
       <ServerSettingsModal
         server={settingsServer}
         currentUser={user}
-        users={users}
+        users={effectiveUsers}
         canEdit={Boolean(settingsServer && (settingsServer.ownerId === user.id || user.isOwner))}
         onClose={() => setSettingsServerId(null)}
         onUpdate={async (serverId, payload) => {
@@ -2213,13 +3310,25 @@ export default function App() {
           setServers((prev) => prev.map((s) => (s.id === serverId ? updated : s)));
           notify(icon ? 'Channel icon updated.' : 'Channel icon reset to default.');
         }}
+        onUpdateChannelPermissions={async (serverId, channelId, perms) => {
+          const target = servers.find((s) => s.id === serverId);
+          if (!target) return;
+          const updated = await updateChannelPermissions(target, channelId, perms);
+          setServers((prev) => prev.map((s) => (s.id === serverId ? updated : s)));
+          notify('Channel permissions updated.');
+        }}
         onDeleteChannel={async (serverId, channelId) => {
           const target = servers.find((s) => s.id === serverId);
           if (!target) return;
           const updated = await deleteChannel(target, channelId);
           setServers((prev) => prev.map((s) => (s.id === serverId ? updated : s)));
           if (nav.kind === 'server' && nav.serverId === serverId && nav.channelId === channelId) {
-            setNav({ kind: 'server', serverId, channelId: updated.channels[0].id });
+            const nextCh = getViewableChannels(user, updated)[0] ?? updated.channels[0];
+            if (nextCh) {
+              setNav({ kind: 'server', serverId, channelId: nextCh.id });
+            } else {
+              setNav({ kind: 'friends' });
+            }
           }
           notify('Channel removed.');
         }}
@@ -2232,7 +3341,7 @@ export default function App() {
         onLeaveServer={async (serverId) => {
           const target = servers.find((s) => s.id === serverId);
           if (!target) return;
-          await leaveServer(target, user.id);
+          await leaveServer(target, user.id, user);
           setServers((prev) => prev.filter((s) => s.id !== serverId));
           setNav({ kind: 'friends' });
           notify('Left server.');
@@ -2262,6 +3371,16 @@ export default function App() {
         onSendToChat={async (caption, imageUrl) => {
           await handleSendMessage(caption, null, imageUrl);
           notify('Screenshot sent to chat.');
+        }}
+      />
+
+      {/* Report User / Message Modal */}
+      <ReportModal
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmit={async (payload) => {
+          await submitUserReport(user, payload);
+          notify('Report submitted for moderation review.');
         }}
       />
 

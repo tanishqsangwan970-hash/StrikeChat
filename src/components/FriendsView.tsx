@@ -1,26 +1,32 @@
 import React, { useMemo, useState } from 'react';
-import { Check, MessageSquare, Search, UserPlus, Users, X } from 'lucide-react';
-import type { FriendRequest, PublicUser, ShopItem } from '../types';
+import { Check, Menu, MessageSquare, Search, UserPlus, Users, X } from 'lucide-react';
+import type { DmThread, FriendRequest, PublicUser, ShopItem } from '../types';
 import { StrikeAvatar, StrikeName } from './StrikeLogo';
 
 export function FriendsView({
   currentUser,
   users,
   friendRequests,
+  dmThreads = [],
   shopItems,
   onSendFriendRequest,
   onRespondRequest,
   onOpenDm,
+  onOpenDmThread,
+  onOpenMobileMenu,
 }: {
   currentUser: PublicUser;
   users: PublicUser[];
   friendRequests: FriendRequest[];
+  dmThreads?: DmThread[];
   shopItems: ShopItem[];
   onSendFriendRequest: (identifier: string) => Promise<void>;
   onRespondRequest: (requestId: string, action: 'accept' | 'decline' | 'remove') => Promise<void>;
   onOpenDm: (userId: string) => Promise<void>;
+  onOpenDmThread?: (threadId: string) => void;
+  onOpenMobileMenu?: () => void;
 }) {
-  const [tab, setTab] = useState<'online' | 'all' | 'pending' | 'add'>('online');
+  const [tab, setTab] = useState<'online' | 'all' | 'dms' | 'pending' | 'add'>('online');
   const [search, setSearch] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [addError, setAddError] = useState('');
@@ -79,6 +85,34 @@ export function FriendsView({
     return users.filter((u) => !excluded.has(u.id)).slice(0, 8);
   }, [users, currentUser.id, friendRequests]);
 
+  const activeDmEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return dmThreads
+      .map((thread) => {
+        const otherId = thread.participantIds.find((id) => id !== currentUser.id) ?? currentUser.id;
+        const other = userMap.get(otherId);
+        return other ? { thread, other } : null;
+      })
+      .filter((entry): entry is { thread: DmThread; other: PublicUser } => Boolean(entry))
+      .filter(({ other }) =>
+        !q
+          ? true
+          : other.displayName.toLowerCase().includes(q) ||
+            other.username.toLowerCase().includes(q)
+      );
+  }, [dmThreads, currentUser.id, userMap, search]);
+
+  const allMessageableMembers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return users
+      .filter((u) => u.id !== currentUser.id && u.id !== 'system')
+      .filter((u) =>
+        !q
+          ? true
+          : u.displayName.toLowerCase().includes(q) || u.username.toLowerCase().includes(q)
+      );
+  }, [users, currentUser.id, search]);
+
   async function handleAddSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!identifier.trim()) return;
@@ -99,26 +133,42 @@ export function FriendsView({
   return (
     <div className="flex flex-col h-full bg-[#0C0C0F]">
       {/* Top Bar */}
-      <div className="h-14 shrink-0 px-5 border-b border-white/[0.07] flex items-center justify-between gap-4">
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="flex items-center gap-2 text-white font-display font-bold text-base shrink-0">
+      <div className="h-14 shrink-0 px-3 sm:px-5 border-b border-white/[0.07] flex items-center justify-between gap-2 sm:gap-4">
+        <div className="flex items-center gap-2 sm:gap-4 min-w-0 flex-1">
+          {onOpenMobileMenu && (
+            <button
+              type="button"
+              onClick={onOpenMobileMenu}
+              className="md:hidden p-2 -ml-1 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
+              aria-label="Open menu and DMs"
+              title="Open menu & DMs"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+          )}
+          <div className="hidden sm:flex items-center gap-2 text-white font-display font-bold text-base shrink-0">
             <Users className="w-4 h-4 text-[#FF6A00]" />
             <span>Friends</span>
           </div>
-          <div className="h-4 w-px bg-white/10 shrink-0" />
-          <div className="flex items-center gap-1 overflow-x-auto">
-            {(['online', 'all', 'pending'] as const).map((key) => (
+          <div className="hidden sm:block h-4 w-px bg-white/10 shrink-0" />
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {(['dms', 'online', 'all', 'pending'] as const).map((key) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setTab(key)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === key
                     ? 'bg-white/10 text-white'
                     : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
                 }`}
               >
-                {key}
+                {key === 'dms' ? 'DMs' : key.charAt(0).toUpperCase() + key.slice(1)}
+                {key === 'dms' && dmThreads.length > 0 && (
+                  <span className="ml-1 text-zinc-400 font-mono-tabular">
+                    {dmThreads.length}
+                  </span>
+                )}
                 {key === 'pending' && pendingRequests.length > 0 && (
                   <span className="ml-1.5 text-[#FF6A00] font-mono-tabular">
                     {pendingRequests.length}
@@ -129,7 +179,7 @@ export function FriendsView({
             <button
               type="button"
               onClick={() => setTab('add')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'add'
                   ? 'bg-[#FF6A00] text-white'
                   : 'bg-[#FF6A00]/15 text-[#FF8A33] hover:bg-[#FF6A00]/25'
@@ -214,6 +264,93 @@ export function FriendsView({
                           Add
                         </button>
                       </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : tab === 'dms' ? (
+          <div className="max-w-3xl space-y-6">
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search DMs or any StrikeChat member..."
+                className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#121216] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00]"
+              />
+            </div>
+
+            <div>
+              <div className="text-xs font-semibold text-zinc-400 mb-3">
+                Recent Direct Messages · {activeDmEntries.length}
+              </div>
+              {activeDmEntries.length === 0 ? (
+                <div className="py-10 text-center border border-dashed border-white/10 rounded-xl">
+                  <p className="text-sm font-medium text-white mb-1">No active DMs yet</p>
+                  <p className="text-xs text-zinc-500">
+                    Pick any member below to start a direct message — you don&apos;t have to be friends first.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+                  {activeDmEntries.map(({ thread, other }) => (
+                    <button
+                      key={thread.id}
+                      type="button"
+                      onClick={() => {
+                        if (onOpenDmThread) onOpenDmThread(thread.id);
+                        else void onOpenDm(other.id);
+                      }}
+                      className="w-full flex items-center justify-between py-3 px-1 gap-3 hover:bg-white/[0.03] transition-colors text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <StrikeAvatar user={other} shopItems={shopItems} size="md" showPresence />
+                        <div className="min-w-0">
+                          <StrikeName user={other} shopItems={shopItems} />
+                          <div className="text-xs text-zinc-500 truncate">
+                            @{other.username}
+                            {other.customStatus ? ` · ${other.customStatus}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.07] text-xs font-medium text-white shrink-0">
+                        <MessageSquare className="w-3.5 h-3.5 text-[#FF6A00]" />
+                        <span>Open</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {allMessageableMembers.length > 0 && (
+              <div>
+                <div className="text-xs font-semibold text-zinc-400 mb-3">
+                  All Members · {allMessageableMembers.length}
+                </div>
+                <div className="divide-y divide-white/[0.06] border-t border-b border-white/[0.06]">
+                  {allMessageableMembers.map((person) => (
+                    <div key={person.id} className="flex items-center justify-between py-3 gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <StrikeAvatar user={person} shopItems={shopItems} size="md" showPresence />
+                        <div className="min-w-0">
+                          <StrikeName user={person} shopItems={shopItems} />
+                          <div className="text-xs text-zinc-500 truncate">
+                            @{person.username} · {person.isOnline ? 'Online' : 'Offline'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onOpenDm(person.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#FF6A00]/15 hover:bg-[#FF6A00] text-xs font-semibold text-[#FF9D52] hover:text-white transition-colors shrink-0 cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Message</span>
+                      </button>
                     </div>
                   ))}
                 </div>

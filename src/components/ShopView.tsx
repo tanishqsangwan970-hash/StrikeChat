@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, Clock, Lock, Rocket, Search, ShoppingBag } from 'lucide-react';
 import type { PublicUser, ShopCategory, ShopItem } from '../types';
 import { EXTENDED_SHOP_ITEMS, getNameEffectClasses } from '../lib/assets';
-import { BannerSurface, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
+import { BannerSurface, ProfileEffectOverlay, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
 
 const CATEGORY_TABS: Array<{ id: 'featured' | ShopCategory; label: string }> = [
   { id: 'featured', label: 'Featured' },
@@ -91,11 +91,12 @@ export function ShopView({
   };
 
   async function handleAction(item: ShopItem) {
-    if (item.comingSoon || item.priceInr !== undefined) return;
+    if (!currentUser.isOwner && (item.comingSoon || item.priceInr !== undefined)) return;
     setBusyId(item.id);
     try {
       const owned = item.category !== 'boost' && currentUser.inventory.includes(item.id);
-      if (owned && item.category !== 'bundle') {
+      const isEquippable = item.category !== 'boost' && item.category !== 'bundle';
+      if (isEquippable && (owned || currentUser.isOwner)) {
         await onEquipItem(
           item.category as 'frame' | 'banner' | 'name_effect' | 'badge' | 'nameplate' | 'effect',
           isEquipped(item) ? null : item.id
@@ -109,9 +110,14 @@ export function ShopView({
   }
 
   const previewBannerItem =
-    activePreview?.category === 'banner' || activePreview?.category === 'effect' || activePreview?.category === 'bundle'
+    activePreview?.category === 'banner' || activePreview?.category === 'bundle'
       ? activePreview
       : allCatalog.find((i) => i.id === currentUser.equippedBannerItem) ?? null;
+
+  const previewProfileEffect =
+    activePreview?.category === 'effect'
+      ? activePreview
+      : allCatalog.find((i) => i.id === currentUser.equippedEffect) ?? null;
 
   const previewFrameKey = activePreview?.category === 'frame' ? activePreview.visualKey : undefined;
   const previewEffectKey = activePreview?.category === 'name_effect' ? activePreview.visualKey : undefined;
@@ -198,11 +204,19 @@ export function ShopView({
                     <span>
                       INR Drop · Coming Soon
                       {activePreview.priceInr !== undefined ? ` · ₹${activePreview.priceInr.toLocaleString('en-IN')}` : ''}
+                      {currentUser.isOwner ? ' · Owner Early Access (Free)' : ''}
                     </span>
                   </div>
                 )}
               </div>
-              <div className="lg:col-span-5 relative bg-[#0B0B0F] border-t lg:border-t-0 lg:border-l border-white/[0.08]">
+              <div className="lg:col-span-5 relative overflow-hidden bg-[#0B0B0F] border-t lg:border-t-0 lg:border-l border-white/[0.08]">
+                {previewProfileEffect && (
+                  <ProfileEffectOverlay
+                    effectKey={previewProfileEffect.visualKey}
+                    imageUrl={previewProfileEffect.imageUrl}
+                    previewMode
+                  />
+                )}
                 <BannerSurface
                   bannerUrl={currentUser.banner}
                   bannerItem={previewBannerItem}
@@ -306,7 +320,31 @@ export function ShopView({
                           className="absolute w-40 h-40 object-contain mix-blend-screen pointer-events-none transition-transform duration-300 group-hover:scale-105"
                         />
                       </div>
-                    ) : (item.category === 'effect' || item.category === 'bundle' || item.category === 'banner') && item.imageUrl ? (
+                    ) : item.category === 'effect' ? (
+                      <div className="relative w-full h-full flex items-center justify-center p-4 bg-[#0B0B0F]">
+                        {/* Miniature translucent profile card showing the live looping overlay */}
+                        <div className="relative w-full max-w-[220px] rounded-xl bg-[#14141A] border border-white/10 overflow-hidden shadow-lg">
+                          <div className="h-12 bg-gradient-to-br from-zinc-800 via-[#1a1a22] to-zinc-900" />
+                          <div className="px-3 pb-3 -mt-5">
+                            <div className="w-10 h-10 rounded-full bg-zinc-700 border-[3px] border-[#14141A]" />
+                            <div className="mt-2 h-2.5 w-24 rounded bg-white/30" />
+                            <div className="mt-1.5 h-2 w-16 rounded bg-white/15" />
+                            <div className="mt-2.5 space-y-1">
+                              <div className="h-1.5 w-full rounded bg-white/10" />
+                              <div className="h-1.5 w-4/5 rounded bg-white/10" />
+                            </div>
+                          </div>
+                          <ProfileEffectOverlay
+                            effectKey={item.visualKey}
+                            imageUrl={item.imageUrl}
+                            previewMode
+                          />
+                        </div>
+                        <span className="absolute bottom-2.5 right-3 z-20 px-1.5 py-0.5 rounded bg-black/70 border border-white/15 text-[9px] font-mono-tabular uppercase tracking-wider text-zinc-200">
+                          Animated FX
+                        </span>
+                      </div>
+                    ) : (item.category === 'bundle' || item.category === 'banner') && item.imageUrl ? (
                       <>
                         <img
                           src={item.imageUrl}
@@ -369,7 +407,7 @@ export function ShopView({
                         </div>
                       )}
 
-                      {item.comingSoon || item.priceInr !== undefined ? (
+                      {!currentUser.isOwner && (item.comingSoon || item.priceInr !== undefined) ? (
                         <button
                           type="button"
                           disabled
@@ -382,7 +420,7 @@ export function ShopView({
                       ) : (
                         <button
                           type="button"
-                          disabled={busyId === item.id || (!owned && (lockedPlayer || !canAfford))}
+                          disabled={busyId === item.id || (!owned && !currentUser.isOwner && (lockedPlayer || !canAfford))}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleAction(item);
@@ -412,7 +450,9 @@ export function ShopView({
                               {busyId === item.id
                                 ? 'Unlocking...'
                                 : currentUser.isOwner
-                                ? 'Claim Free'
+                                ? item.category === 'boost' || item.category === 'bundle'
+                                  ? 'Claim Free'
+                                  : 'Equip Free'
                                 : 'Buy'}
                             </span>
                           )}

@@ -15,6 +15,7 @@ import {
   Lock,
   Megaphone,
   MessageSquare,
+  MessagesSquare,
   Mic,
   Music,
   Pin,
@@ -97,6 +98,9 @@ export function ChannelIcon({
 
   if (channel.type === 'voice') {
     return <Volume2 className={`${dim} shrink-0 ${colorClass} ${className}`} />;
+  }
+  if (channel.type === 'forum') {
+    return <MessagesSquare className={`${dim} shrink-0 ${colorClass} ${className}`} />;
   }
   return <Hash className={`${dim} shrink-0 ${colorClass} ${className}`} />;
 }

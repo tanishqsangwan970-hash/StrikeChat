@@ -1,14 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
+  Bell,
+  BellOff,
   Camera,
   Check,
   Copy,
+  CornerUpLeft,
   Download,
   Edit2,
   File as FileIcon,
   FileText,
   Film,
+  Flag,
   Hash,
+  Lock,
+  Menu,
+  MessageSquare,
+  MessageSquarePlus,
   Music,
   PanelRightClose,
   PanelRightOpen,
@@ -16,7 +25,9 @@ import {
   Phone,
   Pin,
   PinOff,
+  Plus,
   Rocket,
+  Search,
   Send,
   Settings,
   Smile,
@@ -31,10 +42,18 @@ import type {
   DmThread,
   MessageAttachment,
   MessageItem,
+  MessageReplyRef,
   PublicUser,
   ServerItem,
   ShopItem,
+  TypingUser,
 } from '../types';
+import {
+  clearTypingStatus,
+  setTypingStatus,
+  subscribeTypingIndicators,
+} from '../lib/firestoreStore';
+import { playTypingStartSound } from '../lib/soundEffects';
 import {
   formatRelativeTime,
   getSavedGifs,
@@ -45,7 +64,7 @@ import {
 } from '../lib/assets';
 import { ChannelIcon } from './ChannelIcon';
 import { EmojiPicker } from './EmojiPicker';
-import { BannerSurface, StrikeAvatar, StrikeGifCard, StrikeName } from './StrikeLogo';
+import { BannerSurface, ProfileEffectOverlay, StrikeAvatar, StrikeGifCard, StrikeName } from './StrikeLogo';
 import { GameActivityCard, GameActivityInline } from './GameActivityBadge';
 import {
   DmCallStage,
@@ -58,6 +77,8 @@ import {
   SlashCommandMenu,
   type SlashCommandEntry,
 } from './SlashCommandMenu';
+import { FORUM_TAGS, ThreadDrawer } from './ThreadDrawer';
+import type { ReportTarget } from './ReportModal';
 
 interface WebGifItem {
   id: string;
@@ -121,6 +142,24 @@ async function compressImageForChat(file: File, maxDataLen = 380_000): Promise<s
   throw new Error('Image is still too large after compression. Try a smaller image.');
 }
 
+function SpoilerInline({ text }: { text: string }) {
+  const [revealed, setRevealed] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => setRevealed((r) => !r)}
+      title={revealed ? 'Hide spoiler' : 'Click to reveal spoiler'}
+      className={`px-1 py-0.5 rounded text-left transition-colors cursor-pointer ${
+        revealed
+          ? 'bg-white/[0.1] text-zinc-100'
+          : 'bg-zinc-800 text-transparent hover:bg-zinc-700 select-none'
+      }`}
+    >
+      {text}
+    </button>
+  );
+}
+
 export function ChatView({
   currentUser,
   users,
@@ -158,6 +197,13 @@ export function ChatView({
   onOpenGiveaways,
   onOpenBotProfile,
   onDrawGiveawayWinner,
+  canSend = true,
+  onOpenMobileMenu,
+  isChannelMuted = false,
+  onToggleMuteChannel,
+  blockedUserIds = [],
+  onToggleBlockUser,
+  onOpenReport,
 }: {
   currentUser: PublicUser;
   users: PublicUser[];
@@ -173,7 +219,13 @@ export function ChatView({
     content: string,
     gifId?: string | null,
     imageUrl?: string | null,
-    attachment?: MessageAttachment | null
+    attachment?: MessageAttachment | null,
+    replyTo?: MessageReplyRef | null,
+    threadMeta?: {
+      threadParentId?: string | null;
+      threadTitle?: string | null;
+      threadTag?: string | null;
+    }
   ) => Promise<void>;
   onEditMessage: (messageId: string, content: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
@@ -200,6 +252,13 @@ export function ChatView({
   onOpenGiveaways?: () => void;
   onOpenBotProfile?: (botId: string) => void;
   onDrawGiveawayWinner?: (msg: MessageItem) => void;
+  canSend?: boolean;
+  onOpenMobileMenu?: () => void;
+  isChannelMuted?: boolean;
+  onToggleMuteChannel?: () => void;
+  blockedUserIds?: string[];
+  onToggleBlockUser?: (userId: string) => Promise<void>;
+  onOpenReport?: (target: ReportTarget) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -228,10 +287,42 @@ export function ChatView({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name?: string } | null>(null);
   const [showPinsPanel, setShowPinsPanel] = useState(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<MessageReplyRef | null>(null);
+  const [showSearchPanel, setShowSearchPanel] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchFilter, setSearchFilter] = useState<'all' | 'image' | 'file' | 'link' | 'pinned'>('all');
+  const [profileCardUser, setProfileCardUser] = useState<PublicUser | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [copiedProfileId, setCopiedProfileId] = useState(false);
+  const [activeThreadParentId, setActiveThreadParentId] = useState<string | null>(null);
+  const [revealedBlockedIds, setRevealedBlockedIds] = useState<Set<string>>(new Set());
+  const [forumTagFilter, setForumTagFilter] = useState<string>('All');
+  const [forumSearch, setForumSearch] = useState('');
+  const [showNewForumPost, setShowNewForumPost] = useState(false);
+  const [forumPostTitle, setForumPostTitle] = useState('');
+  const [forumPostTag, setForumPostTag] = useState<string>(FORUM_TAGS[0]);
+  const [forumPostBody, setForumPostBody] = useState('');
+  const [creatingForumPost, setCreatingForumPost] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Real-time typing indicator state (quota-safe throttled writes)
+  const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
+  const [typingClock, setTypingClock] = useState(() => Date.now());
+  const typingActiveRef = useRef(false);
+  const lastTypingWriteRef = useRef(0);
+  const typingIdleTimerRef = useRef<number | null>(null);
+  const prevTypersIdsRef = useRef<Set<string>>(new Set());
+  const activeTypingTargetKey =
+    targetType === 'channel' && server && channel
+      ? `channel:${server.id}:${channel.id}`
+      : targetType === 'dm' && dmThread
+      ? `dm::${dmThread.id}`
+      : '';
+  const activeTypingTargetId = targetType === 'channel' ? channel?.id || '' : dmThread?.id || '';
+  const activeTypingServerId = targetType === 'channel' ? server?.id || null : null;
 
   const userMap = useMemo(() => {
     const map = new Map<string, PublicUser>();
@@ -296,7 +387,184 @@ export function ChatView({
 
   useEffect(() => {
     setShowPinsPanel(false);
+    setShowSearchPanel(false);
+    setSearchQuery('');
+    setSearchFilter('all');
+    setReplyingTo(null);
+    setProfileCardUser(null);
+    setActiveThreadParentId(null);
+    setShowNewForumPost(false);
+    setForumTagFilter('All');
+    setForumSearch('');
   }, [channel?.id, dmThread?.id]);
+
+  const isForumChannel = targetType === 'channel' && channel?.type === 'forum';
+  const topLevelMessages = useMemo(
+    () => messages.filter((m) => !m.threadParentId),
+    [messages]
+  );
+  const threadRepliesByParent = useMemo(() => {
+    const map = new Map<string, MessageItem[]>();
+    for (const m of messages) {
+      if (!m.threadParentId) continue;
+      const list = map.get(m.threadParentId) || [];
+      list.push(m);
+      map.set(m.threadParentId, list);
+    }
+    return map;
+  }, [messages]);
+  const activeThreadParent = useMemo(
+    () =>
+      activeThreadParentId
+        ? messages.find((m) => m.id === activeThreadParentId) ?? null
+        : null,
+    [activeThreadParentId, messages]
+  );
+  const filteredForumPosts = useMemo(() => {
+    if (!isForumChannel) return [];
+    const q = forumSearch.trim().toLowerCase();
+    return [...topLevelMessages].reverse().filter((post) => {
+      if (forumTagFilter !== 'All' && (post.threadTag || 'Discussion') !== forumTagFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (post.threadTitle || '').toLowerCase().includes(q) ||
+        (post.content || '').toLowerCase().includes(q)
+      );
+    });
+  }, [isForumChannel, topLevelMessages, forumTagFilter, forumSearch]);
+
+  const searchResults = useMemo(() => {
+    if (!showSearchPanel) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return [...messages]
+      .reverse()
+      .filter((m) => {
+        if (searchFilter === 'image' && !m.imageUrl && !m.gifId) return false;
+        if (searchFilter === 'file' && !m.attachment) return false;
+        if (searchFilter === 'link' && !/https?:\/\/\S+/i.test(m.content || '')) return false;
+        if (searchFilter === 'pinned' && !m.pinned) return false;
+        if (!q) return true;
+        const authorName = (userMap.get(m.authorId)?.displayName || m.botMeta?.name || '').toLowerCase();
+        const authorUser = (userMap.get(m.authorId)?.username || '').toLowerCase();
+        return (
+          (m.content || '').toLowerCase().includes(q) ||
+          (m.attachment?.name || '').toLowerCase().includes(q) ||
+          authorName.includes(q) ||
+          authorUser.includes(q)
+        );
+      })
+      .slice(0, 40);
+  }, [showSearchPanel, searchQuery, searchFilter, messages, userMap]);
+
+  // Subscribe to live typing indicators for current channel or DM
+  useEffect(() => {
+    if (!activeTypingTargetId || (targetType === 'channel' && !activeTypingServerId)) {
+      setTypingUsers([]);
+      prevTypersIdsRef.current.clear();
+      return;
+    }
+    const unsub = subscribeTypingIndicators(
+      targetType,
+      activeTypingServerId,
+      activeTypingTargetId,
+      (list) => {
+        const now = Date.now();
+        const others = list.filter(
+          (u) => u.userId !== currentUser.id && now - u.updatedAtMs < 6500
+        );
+        const hasNewTyper = others.some((u) => !prevTypersIdsRef.current.has(u.userId));
+        if (hasNewTyper && targetType === 'dm') {
+          playTypingStartSound();
+        }
+        prevTypersIdsRef.current = new Set(others.map((u) => u.userId));
+        setTypingUsers(others);
+      }
+    );
+    return () => {
+      unsub();
+      if (typingIdleTimerRef.current !== null) {
+        window.clearTimeout(typingIdleTimerRef.current);
+        typingIdleTimerRef.current = null;
+      }
+      if (typingActiveRef.current) {
+        typingActiveRef.current = false;
+        lastTypingWriteRef.current = 0;
+        void clearTypingStatus(
+          targetType,
+          activeTypingServerId,
+          activeTypingTargetId,
+          currentUser.id
+        );
+      }
+    };
+  }, [activeTypingTargetKey, activeTypingTargetId, activeTypingServerId, targetType, currentUser.id]);
+
+  // Local expiry ticker (only runs while someone is actively typing; zero extra DB reads)
+  useEffect(() => {
+    if (typingUsers.length === 0) return;
+    const id = window.setInterval(() => {
+      setTypingClock(Date.now());
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [typingUsers.length]);
+
+  const activeTypers = useMemo(
+    () =>
+      typingUsers.filter(
+        (u) => u.userId !== currentUser.id && typingClock - u.updatedAtMs < 6500
+      ),
+    [typingUsers, typingClock, currentUser.id]
+  );
+
+  function stopMyTyping() {
+    if (typingIdleTimerRef.current !== null) {
+      window.clearTimeout(typingIdleTimerRef.current);
+      typingIdleTimerRef.current = null;
+    }
+    if (!typingActiveRef.current || !activeTypingTargetId) return;
+    typingActiveRef.current = false;
+    lastTypingWriteRef.current = 0;
+    void clearTypingStatus(
+      targetType,
+      activeTypingServerId,
+      activeTypingTargetId,
+      currentUser.id
+    );
+  }
+
+  function notifyMyTyping(nextValue: string) {
+    if (!activeTypingTargetId) return;
+    if (!nextValue.trim()) {
+      stopMyTyping();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTypingWriteRef.current >= 3500) {
+      typingActiveRef.current = true;
+      lastTypingWriteRef.current = now;
+      void setTypingStatus(targetType, activeTypingServerId, activeTypingTargetId, {
+        id: currentUser.id,
+        displayName: currentUser.displayName,
+      });
+    }
+    if (typingIdleTimerRef.current !== null) {
+      window.clearTimeout(typingIdleTimerRef.current);
+    }
+    typingIdleTimerRef.current = window.setTimeout(() => {
+      stopMyTyping();
+    }, 4500);
+  }
+
+  const typingText = useMemo(() => {
+    if (activeTypers.length === 0) return '';
+    const names = activeTypers.map((u) => userMap.get(u.userId)?.displayName || u.displayName);
+    if (names.length === 1) return `${names[0]} is typing...`;
+    if (names.length === 2) return `${names[0]} and ${names[1]} are typing...`;
+    if (names.length === 3) return `${names[0]}, ${names[1]}, and ${names[2]} are typing...`;
+    return 'Several people are typing...';
+  }, [activeTypers, userMap]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -368,10 +636,13 @@ export function ChatView({
           content,
           null,
           pendingImage?.url ?? null,
-          pendingAttachment ?? null
+          pendingAttachment ?? null,
+          replyingTo
         );
       }
       setDraft('');
+      stopMyTyping();
+      setReplyingTo(null);
       setPendingImage(null);
       setPendingAttachment(null);
       setUploadError(null);
@@ -495,9 +766,68 @@ export function ChatView({
     );
   }
 
-  function renderRichContent(text: string) {
-    const parts = text.split(/(@[a-zA-Z0-9._-]+)/g);
+  function renderInlineFormatted(segment: string, keyPrefix: string): React.ReactNode[] {
+    // Parse inline code, spoilers, bold, italic, strikethrough, safe links, and @mentions
+    const tokenRe =
+      /(`[^`\n]+`|\|\|[^|\n]+\|\||\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|https?:\/\/[^\s<]+|@[a-zA-Z0-9._-]+)/g;
+    const parts = segment.split(tokenRe);
     return parts.map((part, idx) => {
+      const k = `${keyPrefix}_${idx}`;
+      if (!part) return null;
+      if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+        return (
+          <code
+            key={k}
+            className="px-1.5 py-0.5 rounded bg-black/50 border border-white/10 font-mono text-[12px] text-[#FFB37A]"
+          >
+            {part.slice(1, -1)}
+          </code>
+        );
+      }
+      if (part.startsWith('||') && part.endsWith('||') && part.length > 4) {
+        return <SpoilerInline key={k} text={part.slice(2, -2)} />;
+      }
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return (
+          <strong key={k} className="font-bold text-white">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
+        return (
+          <del key={k} className="line-through text-zinc-400">
+            {part.slice(2, -2)}
+          </del>
+        );
+      }
+      if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+        return (
+          <em key={k} className="italic text-zinc-100">
+            {part.slice(1, -1)}
+          </em>
+        );
+      }
+      if (/^https?:\/\//i.test(part)) {
+        try {
+          const parsed = new URL(part);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return (
+              <a
+                key={k}
+                href={parsed.toString()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-400 hover:text-sky-300 underline decoration-sky-400/50 break-all"
+              >
+                {part}
+              </a>
+            );
+          }
+        } catch {
+          return <React.Fragment key={k}>{part}</React.Fragment>;
+        }
+      }
       if (part.startsWith('@') && part.length > 1) {
         const handle = part.slice(1).toLowerCase();
         const isEveryone = handle === 'everyone' && targetType === 'channel';
@@ -509,7 +839,7 @@ export function ChatView({
         if (matchesUser) {
           return (
             <span
-              key={idx}
+              key={k}
               className={`px-1 py-0.5 rounded font-semibold transition-colors ${
                 isMe || isEveryone
                   ? 'bg-[#FF6A00]/25 text-[#FFB37A]'
@@ -521,7 +851,25 @@ export function ChatView({
           );
         }
       }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
+      return <React.Fragment key={k}>{part}</React.Fragment>;
+    });
+  }
+
+  function renderRichContent(text: string) {
+    const blocks = text.split(/(```[\s\S]*?```)/g);
+    return blocks.map((block, bIdx) => {
+      if (block.startsWith('```') && block.endsWith('```') && block.length >= 6) {
+        const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_+-]+\n/, '');
+        return (
+          <pre
+            key={`cb_${bIdx}`}
+            className="my-1.5 p-3 rounded-lg bg-[#09090D] border border-white/10 font-mono text-[12px] text-zinc-200 overflow-x-auto leading-relaxed whitespace-pre"
+          >
+            <code>{inner.trimEnd()}</code>
+          </pre>
+        );
+      }
+      return <React.Fragment key={`tx_${bIdx}`}>{renderInlineFormatted(block, `s_${bIdx}`)}</React.Fragment>;
     });
   }
 
@@ -605,14 +953,28 @@ export function ChatView({
           </div>
         )}
         {/* Header */}
-        <header className="h-14 shrink-0 px-4 sm:px-5 border-b border-white/[0.07] flex items-center justify-between gap-3 bg-[#0C0C0F]">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-white/[0.07] flex items-center justify-between gap-2 bg-[#0C0C0F]">
+          <div className="flex items-center gap-2 min-w-0">
+            {onOpenMobileMenu && (
+              <button
+                type="button"
+                onClick={onOpenMobileMenu}
+                className="md:hidden p-2 -ml-1 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
+                aria-label="Open menu, channels, and DMs"
+                title="Open channels & DMs"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
             {targetType === 'channel' && channel ? (
               <>
                 <ChannelIcon channel={channel} active size="sm" />
-                <span className="font-display font-bold text-white text-base truncate">
+                <span className="font-display font-bold text-white text-sm sm:text-base truncate">
                   {channel.name}
                 </span>
+                {(channel.isPrivate || channel.everyoneCanView === false) && (
+                  <Lock className="w-3.5 h-3.5 text-[#FF9D52] shrink-0" />
+                )}
                 {channel.topic && (
                   <>
                     <span className="hidden md:inline text-white/15 shrink-0">|</span>
@@ -628,11 +990,20 @@ export function ChatView({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <StrikeName user={dmPartner} shopItems={shopItems} />
-                    {dmPartner.pronouns && (
+                    {activeTypers.some((u) => u.userId === dmPartner.id) ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FF8A33] shrink-0">
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="w-1 h-1 rounded-full bg-[#FF8A33] anim-typing-dot" />
+                          <span className="w-1 h-1 rounded-full bg-[#FF8A33] anim-typing-dot" style={{ animationDelay: '0.18s' }} />
+                          <span className="w-1 h-1 rounded-full bg-[#FF8A33] anim-typing-dot" style={{ animationDelay: '0.36s' }} />
+                        </span>
+                        <span>typing</span>
+                      </span>
+                    ) : dmPartner.pronouns ? (
                       <span className="text-xs text-zinc-500 hidden sm:inline">
                         · {dmPartner.pronouns}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </>
@@ -713,9 +1084,41 @@ export function ChatView({
                 )}
               </>
             )}
+            {onToggleMuteChannel && (
+              <button
+                type="button"
+                onClick={onToggleMuteChannel}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  isChannelMuted
+                    ? 'bg-zinc-800 text-zinc-400 hover:text-white'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                }`}
+                title={isChannelMuted ? 'Unmute notifications' : 'Mute notifications'}
+              >
+                {isChannelMuted ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowPinsPanel((prev) => !prev)}
+              onClick={() => {
+                setShowSearchPanel((prev) => !prev);
+                setShowPinsPanel(false);
+              }}
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                showSearchPanel
+                  ? 'bg-[#FF6A00]/20 text-[#FF8A33]'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+              }`}
+              title="Search messages"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPinsPanel((prev) => !prev);
+                setShowSearchPanel(false);
+              }}
               className={`relative inline-flex items-center gap-1 p-1.5 rounded-md transition-colors cursor-pointer ${
                 showPinsPanel
                   ? 'bg-[#FF6A00]/20 text-[#FF8A33]'
@@ -744,6 +1147,85 @@ export function ChatView({
             </button>
           </div>
         </header>
+
+        {/* In-Channel / DM Search Popover */}
+        {showSearchPanel && (
+          <div className="absolute top-14 right-3 sm:right-5 z-40 w-[24rem] max-w-[calc(100%-1.5rem)] max-h-[68vh] flex flex-col rounded-xl bg-[#141418] border border-white/15 shadow-2xl overflow-hidden anim-strike-enter">
+            <div className="p-3 border-b border-white/[0.08] bg-[#101014] space-y-2.5 shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={`Search ${targetType === 'dm' && dmPartner ? `@${dmPartner.username}` : `#${channel?.name || 'channel'}`}...`}
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#09090B] border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSearchPanel(false)}
+                  className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  title="Close search"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {(['all', 'image', 'file', 'link', 'pinned'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setSearchFilter(f)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium capitalize shrink-0 cursor-pointer transition-colors ${
+                      searchFilter === f
+                        ? 'bg-[#FF6A00] text-white'
+                        : 'bg-white/[0.06] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {f === 'all' ? 'All' : f === 'image' ? 'Images' : f === 'file' ? 'Files' : f === 'link' ? 'Links' : 'Pinned'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+              {searchResults.length === 0 ? (
+                <div className="py-8 text-center text-xs text-zinc-500">
+                  No matching messages found.
+                </div>
+              ) : (
+                searchResults.map((res) => {
+                  const resAuthor = userMap.get(res.authorId);
+                  return (
+                    <button
+                      key={res.id}
+                      type="button"
+                      onClick={() => {
+                        setShowSearchPanel(false);
+                        jumpToMessage(res.id);
+                      }}
+                      className="w-full text-left p-2.5 rounded-lg bg-white/[0.03] hover:bg-[#FF6A00]/15 border border-white/[0.05] hover:border-[#FF6A00]/40 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-white truncate">
+                          {res.botMeta?.name || resAuthor?.displayName || 'Member'}
+                        </span>
+                        <span className="font-mono-tabular text-zinc-500 shrink-0">
+                          {formatRelativeTime(res.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-300 mt-1 line-clamp-2 break-words">
+                        {res.content || (res.imageUrl ? '[Image]' : res.attachment ? `[File: ${res.attachment.name}]` : res.gifId ? '[GIF]' : '')}
+                      </p>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Pinned Messages Popover */}
         {showPinsPanel && (
@@ -888,7 +1370,189 @@ export function ChatView({
             />
           )}
 
-        {/* Message List */}
+        {/* Forum Channel View OR Standard Message Timeline */}
+        {isForumChannel ? (
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-white flex items-center gap-2">
+                  <ChannelIcon channel={channel!} active size="lg" />
+                  <span>{channel?.name}</span>
+                </h2>
+                <p className="text-xs text-zinc-400 mt-1">
+                  {channel?.topic || 'Browse community posts, ask questions, and join threaded discussions.'}
+                </p>
+              </div>
+              {canSend && (
+                <button
+                  type="button"
+                  onClick={() => setShowNewForumPost((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Post</span>
+                </button>
+              )}
+            </div>
+
+            {showNewForumPost && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const title = forumPostTitle.trim();
+                  const body = forumPostBody.trim();
+                  if (!title || !body || creatingForumPost) return;
+                  setCreatingForumPost(true);
+                  try {
+                    await onSendMessage(body, null, null, null, null, {
+                      threadTitle: title,
+                      threadTag: forumPostTag,
+                    });
+                    setForumPostTitle('');
+                    setForumPostBody('');
+                    setShowNewForumPost(false);
+                  } finally {
+                    setCreatingForumPost(false);
+                  }
+                }}
+                className="p-4 rounded-xl bg-[#13131A] border border-[#FF6A00]/40 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">Create Forum Post</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewForumPost(false)}
+                    className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={forumPostTitle}
+                  onChange={(e) => setForumPostTitle(e.target.value)}
+                  maxLength={110}
+                  placeholder="Post title..."
+                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00]"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {FORUM_TAGS.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setForumPostTag(tag)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                        forumPostTag === tag
+                          ? 'bg-[#FF6A00] text-white'
+                          : 'bg-white/[0.06] text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  value={forumPostBody}
+                  onChange={(e) => setForumPostBody(e.target.value)}
+                  rows={3}
+                  maxLength={3500}
+                  placeholder="Write your post..."
+                  className="w-full px-3 py-2 rounded-lg bg-[#09090B] border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00] resize-none"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewForumPost(false)}
+                    className="px-3 py-1.5 rounded-lg bg-white/[0.07] text-xs font-semibold text-zinc-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!forumPostTitle.trim() || !forumPostBody.trim() || creatingForumPost}
+                    className="px-4 py-1.5 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {creatingForumPost ? 'Posting...' : 'Publish Post'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px] max-w-xs">
+                <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={forumSearch}
+                  onChange={(e) => setForumSearch(e.target.value)}
+                  placeholder="Search posts..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#14141A] border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#FF6A00]"
+                />
+              </div>
+              {['All', ...FORUM_TAGS].map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setForumTagFilter(tag)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    forumTagFilter === tag
+                      ? 'bg-[#FF6A00]/20 text-[#FF9D52] border border-[#FF6A00]/40'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+
+            {filteredForumPosts.length === 0 ? (
+              <div className="py-12 text-center border border-dashed border-white/10 rounded-xl text-sm text-zinc-500">
+                No posts yet. Click &ldquo;New Post&rdquo; to start a topic!
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {filteredForumPosts.map((post) => {
+                  const author = userMap.get(post.authorId);
+                  const replyCount = (threadRepliesByParent.get(post.id) || []).length;
+                  const isActive = activeThreadParentId === post.id;
+                  return (
+                    <button
+                      key={post.id}
+                      type="button"
+                      onClick={() => setActiveThreadParentId(post.id)}
+                      className={`text-left p-4 rounded-xl border transition-all cursor-pointer flex flex-col gap-2 ${
+                        isActive
+                          ? 'bg-[#FF6A00]/10 border-[#FF6A00]/60'
+                          : 'bg-[#111116] border-white/[0.08] hover:border-white/20 hover:bg-[#15151C]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="font-display font-bold text-sm text-white line-clamp-2">
+                          {post.threadTitle || post.content.slice(0, 60)}
+                        </h3>
+                        <span className="px-2 py-0.5 rounded bg-white/[0.07] text-[#FF9D52] text-[10px] font-semibold shrink-0">
+                          {post.threadTag || 'Discussion'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-400 line-clamp-2">{post.content}</p>
+                      <div className="mt-auto pt-2 flex items-center justify-between text-[11px] text-zinc-500">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {author && <StrikeAvatar user={author} shopItems={shopItems} size="xs" />}
+                          <span className="truncate text-zinc-300">{author?.displayName || 'Member'}</span>
+                          <span>· {formatRelativeTime(post.createdAt)}</span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[#FF9D52] font-mono-tabular shrink-0">
+                          <MessageSquare className="w-3 h-3" />
+                          {replyCount}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
           {/* Conversation Intro */}
           <div className="pb-5 mb-2 border-b border-white/[0.06]">
@@ -933,12 +1597,12 @@ export function ChatView({
                 </div>
               ))}
             </div>
-          ) : messages.length === 0 ? (
+          ) : topLevelMessages.length === 0 ? (
             <div className="py-10 text-sm text-zinc-500">
               No messages yet. Say hi or drop a StrikeChat GIF below.
             </div>
           ) : (
-            messages.map((msg) => {
+            topLevelMessages.map((msg) => {
               const author = userMap.get(msg.authorId) ?? {
                 id: msg.authorId,
                 username: 'member',
@@ -963,12 +1627,42 @@ export function ChatView({
                 createdAt: msg.createdAt,
                 stats: { messagesSent: 0, friendsAdded: 0, serversJoined: 0, profileUpdated: false },
               };
+              const isBlockedMsg =
+                blockedUserIds.includes(msg.authorId) && !revealedBlockedIds.has(msg.id);
+              if (isBlockedMsg) {
+                return (
+                  <div
+                    id={`msg-${msg.id}`}
+                    key={msg.id}
+                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-white/[0.025] border border-white/[0.06] text-xs text-zinc-500"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Ban className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>1 blocked message from {author.displayName}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRevealedBlockedIds((prev) => {
+                          const next = new Set(prev);
+                          next.add(msg.id);
+                          return next;
+                        })
+                      }
+                      className="text-zinc-300 hover:text-white underline cursor-pointer shrink-0"
+                    >
+                      Show
+                    </button>
+                  </div>
+                );
+              }
               const canManage = msg.authorId === currentUser.id || currentUser.isOwner;
               const isEditing = editingId === msg.id;
 
               const botMeta = msg.botMeta;
               const mentionsMe = msg.authorId !== currentUser.id && isMessageMentioningMe(msg.content);
               const isHighlighted = highlightedMsgId === msg.id;
+              const threadRepliesCount = (threadRepliesByParent.get(msg.id) || []).length;
               const pinnerName = msg.pinnedBy
                 ? userMap.get(msg.pinnedBy)?.displayName || 'a member'
                 : null;
@@ -992,6 +1686,22 @@ export function ChatView({
                       <span>Pinned{pinnerName ? ` by ${pinnerName}` : ''}</span>
                     </div>
                   )}
+                  {msg.replyTo && (
+                    <button
+                      type="button"
+                      onClick={() => jumpToMessage(msg.replyTo!.id)}
+                      className="flex items-center gap-2 pl-[26px] mb-1 text-left group/reply cursor-pointer max-w-full"
+                    >
+                      <span className="w-6 h-3 border-l-2 border-t-2 border-zinc-600/80 rounded-tl-md shrink-0 -mb-1" />
+                      <CornerUpLeft className="w-3 h-3 text-zinc-500 shrink-0" />
+                      <span className="text-[11px] font-semibold text-[#FF9D52] shrink-0 group-hover/reply:underline">
+                        @{msg.replyTo.authorName}
+                      </span>
+                      <span className="text-[11px] text-zinc-400 truncate group-hover/reply:text-zinc-200">
+                        {msg.replyTo.content || 'Attachment'}
+                      </span>
+                    </button>
+                  )}
                   <div className="flex items-start gap-3.5 w-full min-w-0">
                     {botMeta ? (
                       <button
@@ -1004,7 +1714,14 @@ export function ChatView({
                         {botMeta.name.charAt(0)}
                       </button>
                     ) : (
-                      <StrikeAvatar user={author} shopItems={shopItems} size="md" />
+                      <button
+                        type="button"
+                        onClick={() => setProfileCardUser(author)}
+                        className="rounded-full cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-[#FF6A00]"
+                        title={`View ${author.displayName}'s profile`}
+                      >
+                        <StrikeAvatar user={author} shopItems={shopItems} size="md" />
+                      </button>
                     )}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1032,7 +1749,13 @@ export function ChatView({
                           )}
                         </>
                       ) : (
-                        <StrikeName user={author} shopItems={shopItems} />
+                        <button
+                          type="button"
+                          onClick={() => setProfileCardUser(author)}
+                          className="hover:underline cursor-pointer text-left"
+                        >
+                          <StrikeName user={author} shopItems={shopItems} />
+                        </button>
                       )}
                       <span className="text-[11px] font-mono-tabular text-zinc-500">
                         {formatRelativeTime(msg.createdAt)}
@@ -1481,6 +2204,47 @@ export function ChatView({
                           </div>
                         )}
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyingTo({
+                            id: msg.id,
+                            authorId: msg.authorId,
+                            authorName: botMeta?.name || author.displayName,
+                            content: (
+                              msg.content ||
+                              (msg.imageUrl ? 'Image' : msg.attachment ? msg.attachment.name : msg.gifId ? 'GIF' : '')
+                            ).slice(0, 180),
+                          });
+                          textareaRef.current?.focus();
+                        }}
+                        className="p-1.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                        title="Reply"
+                      >
+                        <CornerUpLeft className="w-3.5 h-3.5" />
+                      </button>
+                      {msg.content && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(msg.content);
+                              setCopiedMsgId(msg.id);
+                              window.setTimeout(() => setCopiedMsgId((p) => (p === msg.id ? null : p)), 1400);
+                            } catch {
+                              // ignore clipboard denial
+                            }
+                          }}
+                          className="p-1.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                          title="Copy text"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
                       {onTogglePinMessage && (
                         <button
                           type="button"
@@ -1506,6 +2270,33 @@ export function ChatView({
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveThreadParentId(msg.id)}
+                        className="p-1.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                        title="Open thread"
+                      >
+                        <MessageSquarePlus className="w-3.5 h-3.5" />
+                      </button>
+                      {onOpenReport && msg.authorId !== currentUser.id && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenReport({
+                              targetUserId: msg.authorId,
+                              targetUserName: botMeta?.name || author.displayName,
+                              messageId: msg.id,
+                              messageExcerpt: msg.content.slice(0, 300),
+                              serverId: server?.id || null,
+                              channelId: channel?.id || dmThread?.id || null,
+                            })
+                          }
+                          className="p-1.5 rounded hover:bg-red-500/20 text-zinc-400 hover:text-red-400 cursor-pointer"
+                          title="Report message"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {canManage && (
                         <button
                           type="button"
@@ -1519,14 +2310,28 @@ export function ChatView({
                     </div>
                   )}
                   </div>
+                  {threadRepliesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveThreadParentId(msg.id)}
+                      className="mt-1.5 ml-[52px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#16161E] hover:bg-[#FF6A00]/15 border border-white/[0.08] hover:border-[#FF6A00]/40 text-[11px] font-semibold text-[#FF9D52] w-fit cursor-pointer transition-colors"
+                    >
+                      <MessageSquare className="w-3 h-3" />
+                      <span>
+                        {threadRepliesCount} {threadRepliesCount === 1 ? 'reply' : 'replies'} · Open thread
+                      </span>
+                    </button>
+                  )}
                 </div>
               );
             })
           )}
           <div ref={bottomRef} />
         </div>
+        )}
 
-        {/* Composer */}
+        {/* Composer (hidden on Forum board where New Post button is used) */}
+        {!isForumChannel && (
         <div className="relative shrink-0 px-4 sm:px-5 pb-4 pt-2">
           {/* Emoji / GIF Popover */}
           {pickerTab !== 'none' && (
@@ -1874,6 +2679,54 @@ export function ChatView({
             }}
           />
 
+          {replyingTo && (
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-t-xl rounded-b-md bg-[#18181F] border border-white/10 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <CornerUpLeft className="w-3.5 h-3.5 text-[#FF8A33] shrink-0" />
+                <span className="text-zinc-400 shrink-0">Replying to</span>
+                <span className="font-semibold text-white truncate">@{replyingTo.authorName}</span>
+                {replyingTo.content && (
+                  <span className="text-zinc-500 truncate hidden sm:inline">
+                    — {replyingTo.content}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyingTo(null)}
+                className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                title="Cancel reply"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {targetType === 'dm' && dmPartner && blockedUserIds.includes(dmPartner.id) ? (
+            <div className="flex items-center justify-between gap-2.5 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-200">
+              <span className="flex items-center gap-2">
+                <Ban className="w-4 h-4 text-red-400 shrink-0" />
+                <span>You blocked {dmPartner.displayName}. Unblock to send messages.</span>
+              </span>
+              {onToggleBlockUser && (
+                <button
+                  type="button"
+                  onClick={() => void onToggleBlockUser(dmPartner.id)}
+                  className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer shrink-0"
+                >
+                  Unblock
+                </button>
+              )}
+            </div>
+          ) : targetType === 'channel' && !canSend ? (
+            <div className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#141418] border border-white/[0.08] text-xs text-zinc-400">
+              <Lock className="w-4 h-4 text-[#FF8A33] shrink-0" />
+              <span>
+                You do not have permission to send messages in{' '}
+                <strong className="text-zinc-200">#{channel?.name || 'this channel'}</strong>.
+              </span>
+            </div>
+          ) : (
           <form
             onSubmit={handleSubmit}
             className="flex items-end gap-2 px-3 py-2 rounded-xl bg-[#141418] border border-white/10 focus-within:border-[#FF6A00]/80 transition-colors"
@@ -1910,8 +2763,10 @@ export function ChatView({
               maxLength={maxChars}
               onChange={(e) => {
                 setDraft(e.target.value);
+                notifyMyTyping(e.target.value);
                 updateMentionState(e.target.value, e.target.selectionStart ?? e.target.value.length);
               }}
+              onBlur={stopMyTyping}
               onClick={(e) => updateMentionState(draft, e.currentTarget.selectionStart ?? draft.length)}
               onPaste={(e) => {
                 const file = Array.from(e.clipboardData?.files || [])[0];
@@ -2008,8 +2863,64 @@ export function ChatView({
               <Send className="w-4 h-4" />
             </button>
           </form>
+          )}
+          {/* Fixed-height live typing indicator bar so chat never shifts */}
+          <div className="h-5 mt-1 px-1 flex items-center gap-2 text-[11px] text-zinc-400">
+            {typingText && (
+              <>
+                <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#FF8A33] anim-typing-dot" />
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[#FF8A33] anim-typing-dot"
+                    style={{ animationDelay: '0.18s' }}
+                  />
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[#FF8A33] anim-typing-dot"
+                    style={{ animationDelay: '0.36s' }}
+                  />
+                </span>
+                <span className="truncate font-medium text-zinc-300">{typingText}</span>
+              </>
+            )}
+          </div>
         </div>
+        )}
       </div>
+
+      {/* Discord-style Thread & Forum Discussion Drawer */}
+      {activeThreadParent && (
+        <ThreadDrawer
+          parentMessage={activeThreadParent}
+          replies={threadRepliesByParent.get(activeThreadParent.id) || []}
+          currentUser={currentUser}
+          userMap={userMap}
+          shopItems={shopItems}
+          isForumPost={isForumChannel}
+          canSend={targetType === 'dm' || canSend}
+          blockedUserIds={blockedUserIds}
+          onClose={() => setActiveThreadParentId(null)}
+          onSendReply={async (content) => {
+            await onSendMessage(content, null, null, null, null, {
+              threadParentId: activeThreadParent.id,
+            });
+          }}
+          onDeleteMessage={onDeleteMessage}
+          onReportMessage={
+            onOpenReport
+              ? (msg, authorName) =>
+                  onOpenReport({
+                    targetUserId: msg.authorId,
+                    targetUserName: authorName,
+                    messageId: msg.id,
+                    messageExcerpt: msg.content.slice(0, 300),
+                    serverId: server?.id || null,
+                    channelId: channel?.id || dmThread?.id || null,
+                  })
+              : undefined
+          }
+          renderContent={renderRichContent}
+        />
+      )}
 
       {/* Right Context Sidebar — full top-to-bottom in DMs as in Discord */}
       {showSidePanel && (
@@ -2022,6 +2933,15 @@ export function ChatView({
         >
           {targetType === 'dm' && dmPartner ? (
             <div className="flex flex-col min-h-full relative overflow-hidden">
+              {(() => {
+                const partnerEffect = shopItems.find((i) => i.id === dmPartner.equippedEffect);
+                return partnerEffect ? (
+                  <ProfileEffectOverlay
+                    effectKey={partnerEffect.visualKey}
+                    imageUrl={partnerEffect.imageUrl}
+                  />
+                ) : null;
+              })()}
               {/* Animated Banner */}
               <BannerSurface
                 bannerUrl={dmPartner.banner}
@@ -2171,16 +3091,8 @@ export function ChatView({
                     <button
                       key={member.id}
                       type="button"
-                      onClick={() => {
-                        if (member.id !== currentUser.id && member.id !== 'system') {
-                          onStartDm(member.id);
-                        }
-                      }}
-                      className={`relative overflow-hidden w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left transition-colors ${
-                        member.id !== currentUser.id && member.id !== 'system'
-                          ? 'hover:bg-white/[0.05] cursor-pointer'
-                          : 'cursor-default'
-                      }`}
+                      onClick={() => setProfileCardUser(member)}
+                      className="relative overflow-hidden w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left transition-colors hover:bg-white/[0.06] cursor-pointer"
                     >
                       {nameplateItem?.imageUrl && (
                         <>
@@ -2267,6 +3179,185 @@ export function ChatView({
           )}
         </aside>
       )}
+
+      {/* Discord-style Member Profile Card Popover */}
+      {profileCardUser && (() => {
+        const effectItem = shopItems.find((i) => i.id === profileCardUser.equippedEffect);
+        const nameplateItem = shopItems.find((i) => i.id === profileCardUser.equippedNameplate && i.imageUrl);
+        const roleIds = server?.memberRoles?.[profileCardUser.id] || [];
+        const assignedRoles = (server?.roles || []).filter((r) => roleIds.includes(r.id));
+        return (
+          <div
+            onClick={() => setProfileCardUser(null)}
+            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-[340px] rounded-2xl overflow-hidden bg-[#0D0D12] border border-white/15 shadow-2xl anim-strike-enter"
+            >
+              {effectItem && (
+                <ProfileEffectOverlay
+                  effectKey={effectItem.visualKey}
+                  imageUrl={effectItem.imageUrl}
+                  previewMode
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => setProfileCardUser(null)}
+                className="absolute top-3 right-3 z-40 p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white/90 cursor-pointer"
+                title="Close profile"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <BannerSurface
+                bannerUrl={profileCardUser.banner}
+                bannerItem={shopItems.find((i) => i.id === profileCardUser.equippedBannerItem)}
+                heightClass="h-24"
+                animated
+              />
+              <div className="px-4 pb-5 -mt-10 relative z-10">
+                <div className="inline-flex rounded-full p-1 bg-[#0D0D12]">
+                  <StrikeAvatar user={profileCardUser} shopItems={shopItems} size="xl" showPresence />
+                </div>
+                <div className="mt-2.5 rounded-xl bg-[#14141A] border border-white/[0.08] p-3.5 overflow-hidden">
+                  <div className="relative rounded-lg px-2 py-1.5 -mx-2 -mt-1 overflow-hidden">
+                    {nameplateItem?.imageUrl && (
+                      <>
+                        <img
+                          src={nameplateItem.imageUrl}
+                          alt=""
+                          className="absolute inset-0 w-full h-full object-cover opacity-75 pointer-events-none"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-r from-[#09090B]/85 via-[#09090B]/40 to-transparent pointer-events-none" />
+                      </>
+                    )}
+                    <div className="relative z-10">
+                      <StrikeName user={profileCardUser} shopItems={shopItems} className="text-lg" />
+                      <div className="text-xs text-zinc-300 mt-0.5">
+                        @{profileCardUser.username}
+                        {profileCardUser.pronouns ? ` · ${profileCardUser.pronouns}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  {profileCardUser.customStatus && (
+                    <p className="mt-2 text-xs text-zinc-300">{profileCardUser.customStatus}</p>
+                  )}
+                  <div className="mt-3 pt-3 border-t border-white/[0.07]">
+                    <div className="text-[11px] font-semibold text-zinc-400 mb-1">About Me</div>
+                    <p className="text-xs text-zinc-300 leading-relaxed whitespace-pre-wrap break-words">
+                      {profileCardUser.bio || 'No bio added yet.'}
+                    </p>
+                  </div>
+                  {assignedRoles.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-white/[0.07]">
+                      <div className="text-[11px] font-semibold text-zinc-400 mb-1.5">Roles</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {assignedRoles.map((role) => (
+                          <span
+                            key={role.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[11px] text-zinc-200"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: role.color || '#FF6A00' }}
+                            />
+                            {role.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="mt-3 pt-3 border-t border-white/[0.07] text-[11px] text-zinc-400">
+                    Member since{' '}
+                    <span className="font-mono-tabular text-zinc-200">
+                      {new Date(profileCardUser.createdAt).toLocaleDateString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        year: 'numeric',
+                      })}
+                    </span>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    {profileCardUser.id !== currentUser.id && profileCardUser.id !== 'system' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetId = profileCardUser.id;
+                          setProfileCardUser(null);
+                          onStartDm(targetId);
+                        }}
+                        className="flex-1 py-2 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] text-xs font-semibold text-white cursor-pointer"
+                      >
+                        Message
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(profileCardUser.username);
+                          setCopiedProfileId(true);
+                          window.setTimeout(() => setCopiedProfileId(false), 1500);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="px-3 py-2 rounded-lg bg-white/[0.08] hover:bg-white/15 text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedProfileId ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedProfileId ? 'Copied' : 'Copy ID'}</span>
+                    </button>
+                  </div>
+                  {profileCardUser.id !== currentUser.id && profileCardUser.id !== 'system' && (onToggleBlockUser || onOpenReport) && (
+                    <div className="flex items-center gap-2">
+                      {onToggleBlockUser && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onToggleBlockUser(profileCardUser.id);
+                          }}
+                          className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-red-500/20 text-[11px] font-semibold text-zinc-300 hover:text-red-300 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>
+                            {blockedUserIds.includes(profileCardUser.id) ? 'Unblock' : 'Block'}
+                          </span>
+                        </button>
+                      )}
+                      {onOpenReport && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = profileCardUser;
+                            setProfileCardUser(null);
+                            onOpenReport({
+                              targetUserId: target.id,
+                              targetUserName: target.displayName,
+                              serverId: server?.id || null,
+                              channelId: channel?.id || dmThread?.id || null,
+                            });
+                          }}
+                          className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-red-500/20 text-[11px] font-semibold text-zinc-300 hover:text-red-300 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                          <span>Report</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {lightboxImage && (
         <div

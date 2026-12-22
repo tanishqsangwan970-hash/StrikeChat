@@ -16,6 +16,7 @@ export interface PublicUser {
   gamePlaySeconds?: Record<string, number>;
   status: UserStatus;
   isOnline: boolean;
+  lastSeenAt?: string;
   isOwner: boolean;
   isPlayer: boolean;
   playerSince?: string;
@@ -51,6 +52,7 @@ export interface UserPreferences {
   soundEffects: boolean;
   showActivityStatus: boolean;
   analyticsOptOut: boolean;
+  blockedUserIds?: string[];
 }
 
 export interface ActiveSessionInfo {
@@ -66,8 +68,13 @@ export interface Channel {
   serverId: string;
   name: string;
   topic: string;
-  type: 'text' | 'voice';
+  type: 'text' | 'voice' | 'forum';
   icon?: string;
+  isPrivate?: boolean;
+  everyoneCanView?: boolean;
+  everyoneCanSend?: boolean;
+  allowedViewRoleIds?: string[];
+  allowedSendRoleIds?: string[];
   createdAt: string;
 }
 
@@ -185,6 +192,8 @@ export interface BotSettingsMap {
 export interface BotConfig {
   enabled: boolean;
   logChannelId: string;
+  scope?: 'all' | 'selected';
+  activeChannelIds?: string[];
   prefix: string;
   commandAccess: 'everyone' | 'owner';
   permissions: Record<string, boolean>;
@@ -289,6 +298,7 @@ export interface ServerItem {
   stickers?: ServerSticker[];
   soundboard?: ServerSound[];
   roles?: ServerRole[];
+  memberRoles?: Record<string, string[]>;
   isOfficial?: boolean;
   createdAt: string;
 }
@@ -365,6 +375,13 @@ export interface MessageAttachment {
   dataUrl: string;
 }
 
+export interface MessageReplyRef {
+  id: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+}
+
 export interface MessageItem {
   id: string;
   targetType: 'channel' | 'dm';
@@ -374,6 +391,10 @@ export interface MessageItem {
   gifId?: string | null;
   imageUrl?: string | null;
   attachment?: MessageAttachment | null;
+  replyTo?: MessageReplyRef | null;
+  threadParentId?: string | null;
+  threadTitle?: string | null;
+  threadTag?: string | null;
   botMeta?: MessageBotMeta | null;
   reactions: MessageReaction[];
   pinned?: boolean;
@@ -502,3 +523,42 @@ export type ActiveNavView =
   | { kind: 'pricing' }
   | { kind: 'terms' }
   | { kind: 'privacy' };
+
+export interface TypingUser {
+  userId: string;
+  displayName: string;
+  channelId: string;
+  updatedAtMs: number;
+}
+
+export interface VoicePeerState {
+  muted: boolean;
+  deafened: boolean;
+  video: boolean;
+}
+
+export interface VoiceSignalMessage {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  kind: 'offer' | 'answer' | 'ice';
+  payload: string;
+  createdAtMs: number;
+}
+
+export interface UserReport {
+  id: string;
+  reporterId: string;
+  reporterName: string;
+  targetUserId: string;
+  targetUserName: string;
+  messageId?: string | null;
+  messageExcerpt?: string | null;
+  serverId?: string | null;
+  channelId?: string | null;
+  reason: string;
+  details: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+}
+
