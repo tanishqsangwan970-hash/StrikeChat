@@ -1262,62 +1262,7 @@ export default function App() {
     nav.kind === 'terms' ||
     nav.kind === 'privacy';
 
-  if (booting) {
-    return (
-      <div className="min-h-screen bg-[#09090B] flex flex-col items-center justify-center gap-4">
-        <StrikeMark size={44} />
-        <div className="font-display font-bold text-lg text-white">Loading StrikeChat...</div>
-      </div>
-    );
-  }
-
-  if (!user) {
-    if (publicPage === 'contact') {
-      return (
-        <ContactUsPage
-          isAuthenticated={false}
-          onNavigate={setPublicPage}
-          onBack={() => setPublicPage(null)}
-        />
-      );
-    }
-    if (publicPage === 'pricing') {
-      return (
-        <PricingPage
-          isAuthenticated={false}
-          onNavigate={setPublicPage}
-          onBack={() => setPublicPage(null)}
-          onSelectPlan={() => setPublicPage(null)}
-        />
-      );
-    }
-    if (publicPage === 'terms') {
-      return (
-        <TermsPage
-          isAuthenticated={false}
-          onNavigate={setPublicPage}
-          onBack={() => setPublicPage(null)}
-        />
-      );
-    }
-    if (publicPage === 'privacy') {
-      return (
-        <PrivacyPolicyPage
-          isAuthenticated={false}
-          onNavigate={setPublicPage}
-          onBack={() => setPublicPage(null)}
-        />
-      );
-    }
-    return <AuthView onAuthenticated={applyBootstrap} onOpenPage={setPublicPage} />;
-  }
-
-  const contextServer = contextMenu ? servers.find((s) => s.id === contextMenu.serverId) ?? null : null;
-  const inviteServer = inviteServerId ? servers.find((s) => s.id === inviteServerId) ?? null : null;
-  const boostTargetServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
-  const settingsServer = settingsServerId ? servers.find((s) => s.id === settingsServerId) ?? null : null;
-
-  // --- Multi-Person WebRTC Voice Room Engine ---
+  // --- Multi-Person WebRTC Voice Room Engine (must stay above early returns) ---
   const cleanupVoiceConnections = useCallback(() => {
     voicePeersRef.current.forEach((pc) => {
       try {
@@ -1505,6 +1450,61 @@ export default function App() {
       cleanupVoiceConnections();
     };
   }, [cleanupVoiceConnections]);
+
+  if (booting) {
+    return (
+      <div className="min-h-screen bg-[#09090B] flex flex-col items-center justify-center gap-4">
+        <StrikeMark size={44} />
+        <div className="font-display font-bold text-lg text-white">Loading StrikeChat...</div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    if (publicPage === 'contact') {
+      return (
+        <ContactUsPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+        />
+      );
+    }
+    if (publicPage === 'pricing') {
+      return (
+        <PricingPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+          onSelectPlan={() => setPublicPage(null)}
+        />
+      );
+    }
+    if (publicPage === 'terms') {
+      return (
+        <TermsPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+        />
+      );
+    }
+    if (publicPage === 'privacy') {
+      return (
+        <PrivacyPolicyPage
+          isAuthenticated={false}
+          onNavigate={setPublicPage}
+          onBack={() => setPublicPage(null)}
+        />
+      );
+    }
+    return <AuthView onAuthenticated={applyBootstrap} onOpenPage={setPublicPage} />;
+  }
+
+  const contextServer = contextMenu ? servers.find((s) => s.id === contextMenu.serverId) ?? null : null;
+  const inviteServer = inviteServerId ? servers.find((s) => s.id === inviteServerId) ?? null : null;
+  const boostTargetServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
+  const settingsServer = settingsServerId ? servers.find((s) => s.id === settingsServerId) ?? null : null;
 
   async function handleJoinOrLeaveVoice(srv: ServerItem, chId: string, chName: string) {
     if (!user) return;
