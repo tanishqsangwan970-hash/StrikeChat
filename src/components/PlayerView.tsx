@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Clock, Crown, Rocket, ShieldCheck, Zap } from 'lucide-react';
+import { Check, Clock, Crown, Gift, Rocket, ShieldCheck, Zap } from 'lucide-react';
 import type { PublicUser } from '../types';
 import { STRIKE_IMAGES } from '../lib/assets';
 import { SparkIcon } from './StrikeLogo';
@@ -16,10 +16,12 @@ const PERKS = [
 export function PlayerView({
   currentUser,
   onOpenContact,
+  onGiftPlan,
 }: {
   currentUser: PublicUser;
   onActivatePlayer?: (method: 'sparks' | 'trial') => Promise<void>;
   onOpenContact?: () => void;
+  onGiftPlan?: (tier: 'flare_basic' | 'flare', name: string, priceInr: number) => void;
 }) {
   return (
     <div className="flex flex-col h-full bg-[#0C0C0F]">
@@ -108,13 +110,25 @@ export function PlayerView({
                 </ul>
               </div>
 
-              <button
-                type="button"
-                disabled
-                className="mt-7 w-full py-2.5 rounded-lg bg-white/[0.08] border border-white/10 text-zinc-300 text-sm font-semibold cursor-not-allowed"
-              >
-                Coming Soon · ₹199/mo
-              </button>
+              <div className="mt-7 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled
+                  className="flex-1 py-2.5 rounded-lg bg-white/[0.08] border border-white/10 text-zinc-300 text-sm font-semibold cursor-not-allowed"
+                >
+                  Coming Soon · ₹199/mo
+                </button>
+                {onGiftPlan && (
+                  <button
+                    type="button"
+                    onClick={() => onGiftPlan('flare_basic', 'Flare Basic', 199)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-white/[0.08] hover:bg-[#FF6A00]/25 border border-white/15 hover:border-[#FF6A00]/45 text-white hover:text-[#FF9D52] text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Gift className="w-4 h-4" />
+                    <span>Gift</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Flare Main */}
@@ -160,13 +174,25 @@ export function PlayerView({
                 </ul>
               </div>
 
-              <button
-                type="button"
-                disabled
-                className="mt-7 w-full py-2.5 rounded-lg bg-[#FF6A00]/20 border border-[#FF6A00]/50 text-[#FF8A33] text-sm font-semibold cursor-not-allowed"
-              >
-                Coming Soon · ₹499/mo
-              </button>
+              <div className="mt-7 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled
+                  className="flex-1 py-2.5 rounded-lg bg-[#FF6A00]/20 border border-[#FF6A00]/50 text-[#FF8A33] text-sm font-semibold cursor-not-allowed"
+                >
+                  Coming Soon · ₹499/mo
+                </button>
+                {onGiftPlan && (
+                  <button
+                    type="button"
+                    onClick={() => onGiftPlan('flare', 'Flare', 499)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Gift className="w-4 h-4" />
+                    <span>Gift</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

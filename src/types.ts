@@ -562,3 +562,20 @@ export interface UserReport {
   createdAt: string;
 }
 
+export interface GiftItem {
+  id: string;
+  senderId: string;
+  senderName: string;
+  recipientId: string;
+  kind: 'shop_item' | 'membership';
+  itemId?: string | null;
+  itemName: string;
+  itemCategory?: ShopCategory | null;
+  bundleItems?: string[];
+  membershipTier?: 'flare_basic' | 'flare' | null;
+  priceSparks: number;
+  note: string;
+  status: 'pending' | 'claimed';
+  createdAt: string;
+  claimedAt?: string;
+}

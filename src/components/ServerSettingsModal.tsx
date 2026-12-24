@@ -149,12 +149,18 @@ export function ServerSettingsModal({
   onDeleteServer,
   onLeaveServer,
   onNotify,
+  initialTab,
+  initialPermChannelId,
+  initialIconPickerChannelId,
 }: {
   server: ServerItem | null;
   currentUser: PublicUser;
   users?: PublicUser[];
   canEdit: boolean;
   onClose: () => void;
+  initialTab?: ServerSettingsTab | null;
+  initialPermChannelId?: string | null;
+  initialIconPickerChannelId?: string | null;
   onUpdate: (
     serverId: string,
     payload: Partial<{
@@ -278,6 +284,13 @@ export function ServerSettingsModal({
     setBotCatalog(BOT_CATALOG);
     listWebhooks(server.id).then(setWebhooks).catch(() => setWebhooks([]));
   }, [server?.id]);
+
+  useEffect(() => {
+    if (!server) return;
+    if (initialTab) setTab(initialTab);
+    if (initialPermChannelId !== undefined) setPermChannelId(initialPermChannelId);
+    if (initialIconPickerChannelId !== undefined) setIconPickerChannelId(initialIconPickerChannelId);
+  }, [server?.id, initialTab, initialPermChannelId, initialIconPickerChannelId]);
 
   const filteredBots = useMemo(() => {
     const q = botSearch.trim().toLowerCase();

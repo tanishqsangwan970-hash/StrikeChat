@@ -4,6 +4,7 @@ import {
   BellOff,
   Camera,
   CheckCheck,
+  Copy,
   Crown,
   Gamepad2,
   Gift,
@@ -18,9 +19,11 @@ import {
   Plus,
   Rocket,
   Settings,
+  Shield,
   ShoppingBag,
   Trash2,
   Trophy,
+  Unlock,
   UserPlus,
   Users,
   Video,
@@ -35,6 +38,7 @@ import type {
   ContactInquiry,
   DmThread,
   FriendRequest,
+  GiftItem,
   GiveawayItem,
   MessageAttachment,
   MessageItem,
@@ -103,6 +107,7 @@ import {
   boostServer,
   buyShopItem,
   cancelSquadRequest,
+  claimGift,
   claimQuest,
   createChannel,
   createGiveaway,
@@ -144,12 +149,15 @@ import {
   respondToFriendRequest,
   runSlashCommand,
   sendFriendRequest,
+  sendMembershipGift,
   sendMessage,
   sendPresenceHeartbeat,
+  sendShopItemGift,
   sendVoiceSignal,
   signOutStrike,
   submitUserReport,
   subscribeCoreCollections,
+  subscribeIncomingGifts,
   subscribeMessages,
   subscribeServerRecentMessages,
   subscribeVoiceSignals,
@@ -203,6 +211,9 @@ import {
   type ActiveVoiceRoom,
 } from './components/VoiceRoomStage';
 import { ReportModal, type ReportTarget } from './components/ReportModal';
+import { GiftModal, type GiftTarget } from './components/GiftModal';
+import { BadgesModal } from './components/BadgesModal';
+import { useAutoGameDetection } from './lib/autoGameDetect';
 
 const VOICE_ICE_SERVERS: RTCConfiguration = {
   iceServers: [
@@ -277,14 +288,28 @@ export default function App() {
   // Modals & context menu
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [showUserSettings, setShowUserSettings] = useState(false);
+  const [showBadgesModal, setShowBadgesModal] = useState(false);
   const [showCreateServer, setShowCreateServer] = useState(false);
   const [inviteServerId, setInviteServerId] = useState<string | null>(null);
   const [boostServerId, setBoostServerId] = useState<string | null>(null);
   const [settingsServerId, setSettingsServerId] = useState<string | null>(null);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'engagement' | undefined>(
+    undefined
+  );
+  const [settingsPermChannelId, setSettingsPermChannelId] = useState<string | null>(null);
+  const [settingsIconPickerChannelId, setSettingsIconPickerChannelId] = useState<string | null>(null);
+  const [pendingGifts, setPendingGifts] = useState<GiftItem[]>([]);
+  const [giftTarget, setGiftTarget] = useState<GiftTarget | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     serverId: string;
+  } | null>(null);
+  const [channelContextMenu, setChannelContextMenu] = useState<{
+    x: number;
+    y: number;
+    serverId: string;
+    channelId: string;
   } | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
 
@@ -326,6 +351,11 @@ export default function App() {
 
   const prevMessageIdsRef = useRef<Set<string>>(new Set());
   const messagesLoadedForTargetRef = useRef<string>('');
+  const serversRef = useRef<ServerItem[]>(servers);
+  serversRef.current = servers;
+  const userRef = useRef<PublicUser | null>(user);
+  userRef.current = user;
+  const prevDmLastMsgAtRef = useRef<Map<string, string>>(new Map());
 
   const notify = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     if (tone === 'err') playUiErrorSound();
@@ -400,6 +430,50 @@ export default function App() {
     });
     return unsub;
   }, [user?.id]);
+
+  // Subscribe to incoming pending gifts in real time
+  useEffect(() => {
+    if (!user?.id) {
+      setPendingGifts([]);
+      return;
+    }
+    return subscribeIncomingGifts(user.id, setPendingGifts);
+  }, [user?.id]);
+
+  // Play soft notification when a background DM receives a newer message
+  useEffect(() => {
+    if (!user?.id) return;
+    const prevMap = prevDmLastMsgAtRef.current;
+    const activeThreadId = nav.kind === 'dm' ? nav.threadId : '';
+    let shouldPing = false;
+    const initialized = prevMap.size > 0;
+    for (const t of dmThreads) {
+      const prevAt = prevMap.get(t.id);
+      if (
+        initialized &&
+        prevAt !== undefined &&
+        t.lastMessageAt > prevAt &&
+        t.id !== activeThreadId &&
+        !mutedChannelIdsRef.current.includes(t.id)
+      ) {
+        shouldPing = true;
+      }
+      prevMap.set(t.id, t.lastMessageAt);
+    }
+    if (shouldPing) playMessageReceivedSound();
+  }, [dmThreads, nav, user?.id]);
+
+  // Automatic in-browser game detection (Gamepad API + optional desktop companion bridge)
+  const autoGameDetect = useAutoGameDetection({
+    user,
+    enabled: Boolean(user?.id && user.preferences?.showActivityStatus !== false),
+    onAutoActivity: async (gameName) => {
+      const current = userRef.current;
+      if (!current) return;
+      const updated = await updateUserActivity(current, gameName);
+      setUser(updated);
+    },
+  });
 
   // Real-time online/offline heartbeat (every 45s while visible + offline ping on hide/close)
   useEffect(() => {
@@ -1038,59 +1112,69 @@ export default function App() {
   }
 
   // Subscribe to real-time messages when active channel/DM changes
+  const activeMsgTargetType = nav.kind === 'server' ? 'channel' : nav.kind === 'dm' ? 'dm' : null;
+  const activeMsgServerId = nav.kind === 'server' ? nav.serverId : null;
+  const activeMsgTargetId =
+    nav.kind === 'server' ? nav.channelId : nav.kind === 'dm' ? nav.threadId : null;
+
   useEffect(() => {
-    if (!user?.id) return;
-    if (nav.kind !== 'server' && nav.kind !== 'dm') {
-      return;
-    }
-    const targetType = nav.kind === 'server' ? 'channel' : 'dm';
-    const serverId = nav.kind === 'server' ? nav.serverId : null;
-    const targetId = nav.kind === 'server' ? nav.channelId : nav.threadId;
-    if (nav.kind === 'server' && serverId) {
-      const srv = servers.find((s) => s.id === serverId);
-      const ch = srv?.channels.find((c) => c.id === targetId);
-      if (srv && (!ch || !canViewChannel(user, srv, ch))) {
+    if (!user?.id || !activeMsgTargetType || !activeMsgTargetId) return;
+    const currentUser = userRef.current;
+    if (activeMsgTargetType === 'channel' && activeMsgServerId && currentUser) {
+      const srv = serversRef.current.find((s) => s.id === activeMsgServerId);
+      const ch = srv?.channels.find((c) => c.id === activeMsgTargetId);
+      if (srv && (!ch || !canViewChannel(currentUser, srv, ch))) {
         setMessages([]);
         setLoadingMessages(false);
         return;
       }
     }
-    const targetKey = `${targetType}:${serverId || ''}:${targetId}`;
+    const targetKey = `${activeMsgTargetType}:${activeMsgServerId || ''}:${activeMsgTargetId}`;
     messagesLoadedForTargetRef.current = '';
     prevMessageIdsRef.current.clear();
     setLoadingMessages(true);
-    const unsub = subscribeMessages(targetType, serverId, targetId, (nextMsgs) => {
-      if (messagesLoadedForTargetRef.current !== targetKey) {
-        messagesLoadedForTargetRef.current = targetKey;
-        prevMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
-      } else {
-        const newIncoming = nextMsgs.filter(
-          (m) => !prevMessageIdsRef.current.has(m.id) && m.authorId !== user.id
-        );
-        if (newIncoming.length > 0) {
-          const isMuted =
-            mutedChannelIdsRef.current.includes(targetId) ||
-            (serverId ? mutedServerIdsRef.current.includes(serverId) : false);
-          if (!isMuted) {
-            const myHandle = `@${user.username.toLowerCase()}`;
-            const mentionedMe = newIncoming.some((m) => {
-              const lower = m.content.toLowerCase();
-              return lower.includes(myHandle) || lower.includes('@everyone') || lower.includes('@here');
-            });
-            if (mentionedMe) playMentionSound();
-            else playMessageReceivedSound();
+    const unsub = subscribeMessages(
+      activeMsgTargetType,
+      activeMsgServerId,
+      activeMsgTargetId,
+      (nextMsgs) => {
+        const latestUser = userRef.current;
+        if (messagesLoadedForTargetRef.current !== targetKey) {
+          messagesLoadedForTargetRef.current = targetKey;
+          prevMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
+        } else if (latestUser) {
+          const newIncoming = nextMsgs.filter(
+            (m) => !prevMessageIdsRef.current.has(m.id) && m.authorId !== latestUser.id
+          );
+          if (newIncoming.length > 0) {
+            const isMuted =
+              mutedChannelIdsRef.current.includes(activeMsgTargetId) ||
+              (activeMsgServerId ? mutedServerIdsRef.current.includes(activeMsgServerId) : false);
+            if (!isMuted) {
+              const myHandle = `@${latestUser.username.toLowerCase()}`;
+              const mentionedMe = newIncoming.some((m) => {
+                const lower = m.content.toLowerCase();
+                return (
+                  lower.includes(myHandle) ||
+                  lower.includes('@everyone') ||
+                  lower.includes('@here')
+                );
+              });
+              if (mentionedMe) playMentionSound();
+              else playMessageReceivedSound();
+            }
+            markTargetRead(activeMsgTargetId);
           }
-          markTargetRead(targetId);
+          prevMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
         }
-        prevMessageIdsRef.current = new Set(nextMsgs.map((m) => m.id));
+        setMessages(nextMsgs);
+        setLoadingMessages(false);
       }
-      setMessages(nextMsgs);
-      setLoadingMessages(false);
-    });
+    );
     return () => {
       unsub();
     };
-  }, [user?.id, nav, servers, user]);
+  }, [user?.id, activeMsgTargetType, activeMsgServerId, activeMsgTargetId, markTargetRead]);
 
   // Redirect non-owners away from Owner Panel and fetch overview for verified owners
   useEffect(() => {
@@ -1112,15 +1196,21 @@ export default function App() {
 
   // Close context menus / modals on Escape or window click
   useEffect(() => {
-    const closeMenu = () => setContextMenu(null);
+    const closeMenu = () => {
+      setContextMenu(null);
+      setChannelContextMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setContextMenu(null);
+        setChannelContextMenu(null);
         setShowUserSettings(false);
+        setShowBadgesModal(false);
         setShowCreateServer(false);
         setInviteServerId(null);
         setBoostServerId(null);
         setSettingsServerId(null);
+        setGiftTarget(null);
       }
     };
     window.addEventListener('click', closeMenu);
@@ -1502,6 +1592,13 @@ export default function App() {
   }
 
   const contextServer = contextMenu ? servers.find((s) => s.id === contextMenu.serverId) ?? null : null;
+  const channelCtxServer = channelContextMenu
+    ? servers.find((s) => s.id === channelContextMenu.serverId) ?? null
+    : null;
+  const channelCtxChannel =
+    channelCtxServer && channelContextMenu
+      ? channelCtxServer.channels.find((c) => c.id === channelContextMenu.channelId) ?? null
+      : null;
   const inviteServer = inviteServerId ? servers.find((s) => s.id === inviteServerId) ?? null : null;
   const boostTargetServer = boostServerId ? servers.find((s) => s.id === boostServerId) ?? null : null;
   const settingsServer = settingsServerId ? servers.find((s) => s.id === settingsServerId) ?? null : null;
@@ -1679,9 +1776,15 @@ export default function App() {
 
   async function handleOpenDm(targetUserId: string) {
     if (!user) return;
-    const thread = await openOrCreateDmThread(user.id, targetUserId, dmThreads);
-    setDmThreads((prev) => (prev.some((t) => t.id === thread.id) ? prev : [thread, ...prev]));
-    setNav({ kind: 'dm', threadId: thread.id });
+    try {
+      const thread = await openOrCreateDmThread(user.id, targetUserId, dmThreads);
+      setDmThreads((prev) => (prev.some((t) => t.id === thread.id) ? prev : [thread, ...prev]));
+      setNav({ kind: 'dm', threadId: thread.id });
+      markTargetRead(thread.id);
+      setMobileDrawerOpen(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not open direct message.', 'err');
+    }
   }
 
   async function handleSendMessage(
@@ -2022,7 +2125,12 @@ export default function App() {
                   }`}
                 >
                   <ShoppingBag className="w-4 h-4 text-[#FF6A00]" />
-                  <span>Sparks Shop</span>
+                  <span className="flex-1 text-left">Sparks Shop</span>
+                  {pendingGifts.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#FF6A00] text-[10px] font-bold text-white leading-none">
+                      {pendingGifts.length}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -2121,8 +2229,30 @@ export default function App() {
                   <div className="space-y-0.5">
                     {dmThreads.map((thread) => {
                       const otherId = thread.participantIds.find((id) => id !== user.id) ?? user.id;
-                      const other = userMap.get(otherId);
-                      if (!other) return null;
+                      const other: PublicUser = userMap.get(otherId) ?? {
+                        id: otherId,
+                        username: otherId.slice(0, 8),
+                        displayName: 'Strike Member',
+                        avatar: '',
+                        banner: '',
+                        bio: '',
+                        pronouns: '',
+                        customStatus: '',
+                        status: 'invisible',
+                        isOnline: false,
+                        isOwner: false,
+                        isPlayer: false,
+                        sparks: 0,
+                        boostTokens: 0,
+                        inventory: [],
+                        equippedFrame: null,
+                        equippedBannerItem: null,
+                        equippedNameEffect: null,
+                        equippedBadge: null,
+                        claimedQuests: {},
+                        createdAt: thread.createdAt,
+                        stats: { messagesSent: 0, friendsAdded: 0, serversJoined: 0, profileUpdated: false },
+                      };
                       const active = nav.kind === 'dm' && nav.threadId === thread.id;
                       const isUnread = unreadDmThreadIds.has(thread.id);
                       const isMuted = mutedChannelIds.includes(thread.id);
@@ -2281,7 +2411,18 @@ export default function App() {
                             markTargetRead(ch.id);
                             setMobileDrawerOpen(false);
                           }}
-                          className={`relative w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setContextMenu(null);
+                            setChannelContextMenu({
+                              x: Math.min(e.clientX, window.innerWidth - 230),
+                              y: Math.min(e.clientY, window.innerHeight - 310),
+                              serverId: activeServer.id,
+                              channelId: ch.id,
+                            });
+                          }}
+                          className={`group relative w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                             active
                               ? 'bg-[#FF6A00]/15 text-white font-medium'
                               : isMuted
@@ -2299,6 +2440,32 @@ export default function App() {
                           {isMuted && <BellOff className="w-3 h-3 shrink-0 text-zinc-600" />}
                           {isRestricted && (
                             <Lock className="w-3 h-3 shrink-0 text-amber-400/80" />
+                          )}
+                          {(activeServer.ownerId === user.id || user.isOwner) && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSettingsInitialTab('engagement');
+                                setSettingsPermChannelId(ch.id);
+                                setSettingsIconPickerChannelId(null);
+                                setSettingsServerId(activeServer.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.stopPropagation();
+                                  setSettingsInitialTab('engagement');
+                                  setSettingsPermChannelId(ch.id);
+                                  setSettingsIconPickerChannelId(null);
+                                  setSettingsServerId(activeServer.id);
+                                }
+                              }}
+                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white transition-opacity shrink-0"
+                              title="Manage Channel Permissions"
+                            >
+                              <Settings className="w-3.5 h-3.5" />
+                            </span>
                           )}
                           {mentionCount > 0 && (
                             <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-[10px] font-bold text-white leading-none shrink-0">
@@ -2339,7 +2506,18 @@ export default function App() {
                               markTargetRead(ch.id);
                               setMobileDrawerOpen(false);
                             }}
-                            className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setContextMenu(null);
+                              setChannelContextMenu({
+                                x: Math.min(e.clientX, window.innerWidth - 230),
+                                y: Math.min(e.clientY, window.innerHeight - 310),
+                                serverId: activeServer.id,
+                                channelId: ch.id,
+                              });
+                            }}
+                            className={`group w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                               active
                                 ? 'bg-[#FF6A00]/15 text-white font-medium'
                                 : isMuted
@@ -2352,6 +2530,32 @@ export default function App() {
                             <ChannelIcon channel={ch} active={active} />
                             <span className="truncate flex-1 text-left">{ch.name}</span>
                             {isMuted && <BellOff className="w-3 h-3 shrink-0 text-zinc-600" />}
+                            {(activeServer.ownerId === user.id || user.isOwner) && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSettingsInitialTab('engagement');
+                                  setSettingsPermChannelId(ch.id);
+                                  setSettingsIconPickerChannelId(null);
+                                  setSettingsServerId(activeServer.id);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.stopPropagation();
+                                    setSettingsInitialTab('engagement');
+                                    setSettingsPermChannelId(ch.id);
+                                    setSettingsIconPickerChannelId(null);
+                                    setSettingsServerId(activeServer.id);
+                                  }
+                                }}
+                                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white transition-opacity shrink-0"
+                                title="Manage Channel Permissions"
+                              >
+                                <Settings className="w-3.5 h-3.5" />
+                              </span>
+                            )}
                             {mentionCount > 0 && (
                               <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-[10px] font-bold text-white leading-none shrink-0">
                                 {mentionCount}
@@ -2384,7 +2588,18 @@ export default function App() {
                             onClick={() => {
                               void handleJoinOrLeaveVoice(activeServer, ch.id, ch.name);
                             }}
-                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setContextMenu(null);
+                              setChannelContextMenu({
+                                x: Math.min(e.clientX, window.innerWidth - 230),
+                                y: Math.min(e.clientY, window.innerHeight - 310),
+                                serverId: activeServer.id,
+                                channelId: ch.id,
+                              });
+                            }}
+                            className={`group w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                               amInRoom
                                 ? 'bg-emerald-500/15 text-emerald-200 font-medium border border-emerald-500/25'
                                 : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
@@ -2398,6 +2613,32 @@ export default function App() {
                               )}
                             </span>
                             <span className="flex items-center gap-1.5 shrink-0">
+                              {(activeServer.ownerId === user.id || user.isOwner) && (
+                                <span
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSettingsInitialTab('engagement');
+                                    setSettingsPermChannelId(ch.id);
+                                    setSettingsIconPickerChannelId(null);
+                                    setSettingsServerId(activeServer.id);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.stopPropagation();
+                                      setSettingsInitialTab('engagement');
+                                      setSettingsPermChannelId(ch.id);
+                                      setSettingsIconPickerChannelId(null);
+                                      setSettingsServerId(activeServer.id);
+                                    }
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10 text-zinc-400 hover:text-white transition-opacity"
+                                  title="Manage Voice Permissions"
+                                >
+                                  <Settings className="w-3.5 h-3.5" />
+                                </span>
+                              )}
                               {amInRoom && (
                                 <span
                                   role="button"
@@ -2592,7 +2833,11 @@ export default function App() {
               );
             }}
             onOpenDm={handleOpenDm}
-            onOpenDmThread={(threadId) => setNav({ kind: 'dm', threadId })}
+            onOpenDmThread={(threadId) => {
+              setNav({ kind: 'dm', threadId });
+              markTargetRead(threadId);
+              setMobileDrawerOpen(false);
+            }}
             onOpenMobileMenu={() => setMobileDrawerOpen(true)}
           />
         )}
@@ -2824,6 +3069,7 @@ export default function App() {
           <ShopView
             currentUser={user}
             shopItems={mergedShopItems}
+            pendingGifts={pendingGifts}
             onBuyItem={async (itemId) => {
               try {
                 const item = mergedShopItems.find((i) => i.id === itemId);
@@ -2840,6 +3086,17 @@ export default function App() {
               const updated = await equipUserItem(user, category, itemId);
               setUser(updated);
               notify(itemId ? 'Equipped to your profile.' : 'Unequipped.');
+            }}
+            onGiftItem={(item) => setGiftTarget({ kind: 'shop', item })}
+            onClaimGift={async (gift) => {
+              try {
+                const updated = await claimGift(user, gift);
+                setUser(updated);
+                playShopPurchaseSound();
+                notify(`Claimed ${gift.itemName} from ${gift.senderName}!`);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Could not claim gift.', 'err');
+              }
             }}
           />
         )}
@@ -2889,6 +3146,9 @@ export default function App() {
           <PlayerView
             currentUser={user}
             onOpenContact={() => setNav({ kind: 'contact' })}
+            onGiftPlan={(tier, name, priceInr) =>
+              setGiftTarget({ kind: 'membership', tier, name, priceInr })
+            }
           />
         )}
 
@@ -3003,6 +3263,9 @@ export default function App() {
             onNavigate={(page) => setNav({ kind: page })}
             onBack={() => setNav({ kind: 'friends' })}
             onSelectPlan={() => setNav({ kind: 'player' })}
+            onGiftPlan={(tier, name, priceInr) =>
+              setGiftTarget({ kind: 'membership', tier, name, priceInr })
+            }
           />
         )}
 
@@ -3141,6 +3404,229 @@ export default function App() {
         </div>
       )}
 
+      {/* Right-click Channel Context Menu */}
+      {channelContextMenu && channelCtxServer && channelCtxChannel && (() => {
+        const canManage = channelCtxServer.ownerId === user.id || user.isOwner;
+        const isMuted = mutedChannelIds.includes(channelCtxChannel.id);
+        const isPrivate = Boolean(
+          channelCtxChannel.isPrivate || channelCtxChannel.everyoneCanView === false
+        );
+        const sendLocked = channelCtxChannel.everyoneCanSend === false;
+        const isTextOrForum = channelCtxChannel.type === 'text' || channelCtxChannel.type === 'forum';
+        return (
+          <div
+            style={{ left: channelContextMenu.x, top: channelContextMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-56 py-1.5 rounded-xl bg-[#16161C] border border-white/15 shadow-2xl anim-strike-enter"
+          >
+            <div className="px-3 py-1.5 text-xs font-semibold text-zinc-400 border-b border-white/[0.07] truncate flex items-center gap-1.5">
+              <ChannelIcon channel={channelCtxChannel} active={false} />
+              <span className="truncate">{channelCtxChannel.name}</span>
+            </div>
+            {isTextOrForum && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    markTargetRead(channelCtxChannel.id, new Date().toISOString());
+                    setChannelContextMenu(null);
+                    notify(`Marked #${channelCtxChannel.name} as read.`);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Mark as Read</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleMuteChannel(channelCtxChannel.id);
+                    setChannelContextMenu(null);
+                    notify(
+                      isMuted
+                        ? `Unmuted #${channelCtxChannel.name}`
+                        : `Muted #${channelCtxChannel.name}`
+                    );
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  {isMuted ? (
+                    <Bell className="w-3.5 h-3.5 text-[#FF8A33]" />
+                  ) : (
+                    <BellOff className="w-3.5 h-3.5 text-zinc-400" />
+                  )}
+                  <span>{isMuted ? 'Unmute Channel' : 'Mute Channel'}</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(channelCtxChannel.id);
+                  notify('Channel ID copied.');
+                } catch {
+                  notify('Could not copy channel ID.', 'err');
+                }
+                setChannelContextMenu(null);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Copy Channel ID</span>
+            </button>
+            {canManage && (
+              <>
+                <div className="my-1 h-px bg-white/[0.07]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsInitialTab('engagement');
+                    setSettingsPermChannelId(channelCtxChannel.id);
+                    setSettingsIconPickerChannelId(null);
+                    setSettingsServerId(channelCtxServer.id);
+                    setChannelContextMenu(null);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-[#FF6A00] transition-colors cursor-pointer"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Manage Permissions</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextPrivate = !isPrivate;
+                    setChannelContextMenu(null);
+                    try {
+                      const updated = await updateChannelPermissions(
+                        channelCtxServer,
+                        channelCtxChannel.id,
+                        { isPrivate: nextPrivate, everyoneCanView: !nextPrivate }
+                      );
+                      setServers((prev) =>
+                        prev.map((s) => (s.id === channelCtxServer.id ? updated : s))
+                      );
+                      notify(
+                        nextPrivate
+                          ? `#${channelCtxChannel.name} is now private.`
+                          : `#${channelCtxChannel.name} is now public.`
+                      );
+                    } catch (err) {
+                      notify(
+                        err instanceof Error ? err.message : 'Failed to update visibility.',
+                        'err'
+                      );
+                    }
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  {isPrivate ? (
+                    <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  <span>{isPrivate ? 'Make Channel Public' : 'Make Channel Private'}</span>
+                </button>
+                {isTextOrForum && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextCanSend = sendLocked;
+                      setChannelContextMenu(null);
+                      try {
+                        const updated = await updateChannelPermissions(
+                          channelCtxServer,
+                          channelCtxChannel.id,
+                          { everyoneCanSend: nextCanSend }
+                        );
+                        setServers((prev) =>
+                          prev.map((s) => (s.id === channelCtxServer.id ? updated : s))
+                        );
+                        notify(
+                          nextCanSend
+                            ? `Unlocked messages in #${channelCtxChannel.name}.`
+                            : `Locked messages in #${channelCtxChannel.name}.`
+                        );
+                      } catch (err) {
+                        notify(
+                          err instanceof Error ? err.message : 'Failed to update send lock.',
+                          'err'
+                        );
+                      }
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    {sendLocked ? (
+                      <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                    <span>{sendLocked ? 'Unlock Sending' : 'Lock Sending (@everyone)'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsInitialTab('engagement');
+                    setSettingsPermChannelId(null);
+                    setSettingsIconPickerChannelId(channelCtxChannel.id);
+                    setSettingsServerId(channelCtxServer.id);
+                    setChannelContextMenu(null);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>Edit Channel Icon</span>
+                </button>
+                {channelCtxServer.channels.length > 1 && (
+                  <>
+                    <div className="my-1 h-px bg-white/[0.07]" />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const targetSrv = channelCtxServer;
+                        const chId = channelCtxChannel.id;
+                        const chName = channelCtxChannel.name;
+                        setChannelContextMenu(null);
+                        try {
+                          const updated = await deleteChannel(targetSrv, chId);
+                          setServers((prev) =>
+                            prev.map((s) => (s.id === targetSrv.id ? updated : s))
+                          );
+                          if (
+                            nav.kind === 'server' &&
+                            nav.serverId === targetSrv.id &&
+                            nav.channelId === chId
+                          ) {
+                            const nextCh =
+                              getViewableChannels(user, updated)[0] ?? updated.channels[0];
+                            if (nextCh) {
+                              setNav({ kind: 'server', serverId: targetSrv.id, channelId: nextCh.id });
+                            } else {
+                              setNav({ kind: 'friends' });
+                            }
+                          }
+                          notify(`Deleted #${chName}.`);
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Failed to delete channel.',
+                            'err'
+                          );
+                        }
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Channel</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Modals */}
       <UserSettingsModal
         open={showUserSettings}
@@ -3148,6 +3634,8 @@ export default function App() {
         shopItems={mergedShopItems}
         allUsers={effectiveUsers}
         onToggleBlock={handleToggleBlockUser}
+        onOpenBadges={() => setShowBadgesModal(true)}
+        autoGameDetect={autoGameDetect}
         onClose={() => setShowUserSettings(false)}
         onUserUpdated={(updated) => setUser(updated)}
         onSaveProfile={async (updates) => {
@@ -3161,6 +3649,39 @@ export default function App() {
           notify(itemId ? 'Cosmetic equipped.' : 'Cosmetic removed.');
         }}
         onLogout={handleLogout}
+      />
+
+      <BadgesModal
+        open={showBadgesModal}
+        user={user}
+        onClose={() => setShowBadgesModal(false)}
+        onSaved={() => notify('Featured badges updated.')}
+      />
+
+      <GiftModal
+        target={giftTarget}
+        currentUser={user}
+        users={effectiveUsers}
+        friendIds={acceptedFriends.map((f) => f.id)}
+        shopItems={mergedShopItems}
+        onClose={() => setGiftTarget(null)}
+        onConfirmGift={async (target, recipient, note) => {
+          if (target.kind === 'shop') {
+            const res = await sendShopItemGift(user, recipient, target.item, note, dmThreads);
+            setUser(res.sender);
+            playShopPurchaseSound();
+            notify(
+              res.instant
+                ? `Gifted ${target.item.name} directly to ${recipient.displayName}!`
+                : `Sent ${target.item.name} gift to ${recipient.displayName}!`
+            );
+          } else {
+            await sendMembershipGift(user, recipient, target.tier, target.name, note, dmThreads);
+            playShopPurchaseSound();
+            notify(`Gifted ${target.name} membership to ${recipient.displayName}!`);
+          }
+          setGiftTarget(null);
+        }}
       />
 
       <CreateServerModal
@@ -3286,8 +3807,16 @@ export default function App() {
         server={settingsServer}
         currentUser={user}
         users={effectiveUsers}
+        initialTab={settingsInitialTab}
+        initialPermChannelId={settingsPermChannelId}
+        initialIconPickerChannelId={settingsIconPickerChannelId}
         canEdit={Boolean(settingsServer && (settingsServer.ownerId === user.id || user.isOwner))}
-        onClose={() => setSettingsServerId(null)}
+        onClose={() => {
+          setSettingsServerId(null);
+          setSettingsInitialTab(undefined);
+          setSettingsPermChannelId(null);
+          setSettingsIconPickerChannelId(null);
+        }}
         onUpdate={async (serverId, payload) => {
           await updateServer(serverId, payload);
           notify('Server updated.');

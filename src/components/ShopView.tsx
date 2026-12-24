@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Clock, Lock, Rocket, Search, ShoppingBag } from 'lucide-react';
-import type { PublicUser, ShopCategory, ShopItem } from '../types';
+import { Check, Clock, Gift, Lock, Rocket, Search, ShoppingBag } from 'lucide-react';
+import type { GiftItem, PublicUser, ShopCategory, ShopItem } from '../types';
 import { EXTENDED_SHOP_ITEMS, getNameEffectClasses } from '../lib/assets';
 import { BannerSurface, ProfileEffectOverlay, SparkIcon, StrikeAvatar, StrikeName } from './StrikeLogo';
 
@@ -19,12 +19,18 @@ const CATEGORY_TABS: Array<{ id: 'featured' | ShopCategory; label: string }> = [
 export function ShopView({
   currentUser,
   shopItems,
+  pendingGifts = [],
   onBuyItem,
+  onGiftItem,
+  onClaimGift,
   onEquipItem,
 }: {
   currentUser: PublicUser;
   shopItems: ShopItem[];
+  pendingGifts?: GiftItem[];
   onBuyItem: (itemId: string) => Promise<void>;
+  onGiftItem?: (item: ShopItem) => void;
+  onClaimGift?: (gift: GiftItem) => Promise<void>;
   onEquipItem: (
     category: 'frame' | 'banner' | 'name_effect' | 'badge' | 'nameplate' | 'effect',
     itemId: string | null
@@ -34,6 +40,7 @@ export function ShopView({
   const [searchQuery, setSearchQuery] = useState('');
   const [previewItem, setPreviewItem] = useState<ShopItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [claimingGiftId, setClaimingGiftId] = useState<string | null>(null);
 
   // Merge Firestore items with the curated dark-fantasy expansion pack so new artwork always appears
   const allCatalog = useMemo(() => {
@@ -179,6 +186,51 @@ export function ShopView({
 
       <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="max-w-6xl mx-auto space-y-6">
+          {/* Pending Incoming Gifts Banner */}
+          {pendingGifts.length > 0 && onClaimGift && (
+            <div className="rounded-2xl bg-[#FF6A00]/10 border border-[#FF6A00]/35 p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#FF9D52]">
+                <Gift className="w-4 h-4" />
+                <span>
+                  You have {pendingGifts.length} gift{pendingGifts.length > 1 ? 's' : ''} waiting to be claimed!
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {pendingGifts.map((g) => (
+                  <div
+                    key={g.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#0B0B0F] border border-white/10"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white truncate">
+                        {g.itemName}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        From {g.senderName}
+                        {g.note ? ` · "${g.note}"` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={claimingGiftId === g.id}
+                      onClick={async () => {
+                        setClaimingGiftId(g.id);
+                        try {
+                          await onClaimGift(g);
+                        } finally {
+                          setClaimingGiftId(null);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] disabled:opacity-50 text-xs font-semibold text-white shrink-0 cursor-pointer"
+                    >
+                      {claimingGiftId === g.id ? 'Claiming...' : 'Claim'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Live Profile Preview Banner */}
           {activePreview && (
             <div className="rounded-2xl bg-[#16161C] border border-white/[0.08] overflow-hidden grid grid-cols-1 lg:grid-cols-12">
@@ -407,57 +459,74 @@ export function ShopView({
                         </div>
                       )}
 
-                      {!currentUser.isOwner && (item.comingSoon || item.priceInr !== undefined) ? (
-                        <button
-                          type="button"
-                          disabled
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-white/[0.08] border border-white/10 text-zinc-300 cursor-not-allowed"
-                        >
-                          <Clock className="w-3 h-3 text-[#FF8A33]" />
-                          <span>Coming Soon</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyId === item.id || (!owned && !currentUser.isOwner && (lockedPlayer || !canAfford))}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleAction(item);
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 ${
-                            equipped
-                              ? 'bg-white/15 text-white hover:bg-white/25'
-                              : owned && item.category !== 'bundle'
-                              ? 'bg-white text-zinc-950 hover:bg-zinc-200'
-                              : 'bg-[#FF6A00] text-white hover:bg-[#e55f00]'
-                          }`}
-                        >
-                          {lockedPlayer ? (
-                            <>
-                              <Lock className="w-3 h-3" />
-                              <span>Flare</span>
-                            </>
-                          ) : equipped ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              <span>Equipped</span>
-                            </>
-                          ) : owned && item.category !== 'bundle' ? (
-                            <span>Equip</span>
-                          ) : (
-                            <span>
-                              {busyId === item.id
-                                ? 'Unlocking...'
-                                : currentUser.isOwner
-                                ? item.category === 'boost' || item.category === 'bundle'
-                                  ? 'Claim Free'
-                                  : 'Equip Free'
-                                : 'Buy'}
-                            </span>
-                          )}
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onGiftItem && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onGiftItem(item);
+                            }}
+                            title={`Gift ${item.name} to someone`}
+                            aria-label={`Gift ${item.name} to someone`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.07] hover:bg-[#FF6A00]/25 border border-white/10 hover:border-[#FF6A00]/40 text-zinc-200 hover:text-[#FF9D52] transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <Gift className="w-3.5 h-3.5" />
+                            <span>Gift</span>
+                          </button>
+                        )}
+                        {!currentUser.isOwner && (item.comingSoon || item.priceInr !== undefined) ? (
+                          <button
+                            type="button"
+                            disabled
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-white/[0.08] border border-white/10 text-zinc-300 cursor-not-allowed"
+                          >
+                            <Clock className="w-3 h-3 text-[#FF8A33]" />
+                            <span>Coming Soon</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyId === item.id || (!owned && !currentUser.isOwner && (lockedPlayer || !canAfford))}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAction(item);
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-45 ${
+                              equipped
+                                ? 'bg-white/15 text-white hover:bg-white/25'
+                                : owned && item.category !== 'bundle'
+                                ? 'bg-white text-zinc-950 hover:bg-zinc-200'
+                                : 'bg-[#FF6A00] text-white hover:bg-[#e55f00]'
+                            }`}
+                          >
+                            {lockedPlayer ? (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                <span>Flare</span>
+                              </>
+                            ) : equipped ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Equipped</span>
+                              </>
+                            ) : owned && item.category !== 'bundle' ? (
+                              <span>Equip</span>
+                            ) : (
+                              <span>
+                                {busyId === item.id
+                                  ? 'Unlocking...'
+                                  : currentUser.isOwner
+                                  ? item.category === 'boost' || item.category === 'bundle'
+                                    ? 'Claim Free'
+                                    : 'Equip Free'
+                                  : 'Buy'}
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

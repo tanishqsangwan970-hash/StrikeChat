@@ -48,6 +48,7 @@ import type {
   ShopItem,
   TypingUser,
 } from '../types';
+import { ProfileBadgeRow } from './BadgesModal';
 import {
   clearTypingStatus,
   setTypingStatus,
@@ -2969,6 +2970,9 @@ export function ChatView({
                       </>
                     )}
                   </div>
+                  <div className="mt-2">
+                    <ProfileBadgeRow user={dmPartner} max={6} size="xs" />
+                  </div>
 
                   {dmPartner.customStatus && (
                     <div className="mt-3 pt-2.5 border-t border-white/[0.06] text-xs text-zinc-200 leading-relaxed">
@@ -3237,6 +3241,9 @@ export function ChatView({
                       <div className="text-xs text-zinc-300 mt-0.5">
                         @{profileCardUser.username}
                         {profileCardUser.pronouns ? ` · ${profileCardUser.pronouns}` : ''}
+                      </div>
+                      <div className="mt-2">
+                        <ProfileBadgeRow user={profileCardUser} max={6} size="xs" />
                       </div>
                     </div>
                   </div>

@@ -371,6 +371,29 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "reporterId", "reporterName", "targetUserId", "targetUserName", "reason", "details", "status", "createdAt"]
+    },
+    "GiftItem": {
+      "title": "GiftItem",
+      "description": "Gifted shop item or Flare membership between StrikeChat users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["shop_item", "membership"] },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "itemCategory": { "type": "string", "maxLength": 32 },
+        "bundleItems": { "type": "array" },
+        "membershipTier": { "type": "string", "maxLength": 32 },
+        "priceSparks": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "claimed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "senderName", "recipientId", "kind", "itemName", "priceSparks", "note", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -469,6 +492,10 @@
     "/calls/{callId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/CallCandidate" },
       "description": "WebRTC ICE candidates for an active call."
+    },
+    "/gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/GiftItem" },
+      "description": "Gifted shop items and Flare memberships between StrikeChat users."
     }
   }
 }

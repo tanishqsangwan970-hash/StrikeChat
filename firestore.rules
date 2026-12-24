@@ -447,6 +447,35 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidGift(data) {
+      return data.keys().hasAll([
+          'id', 'senderId', 'senderName', 'recipientId', 'kind',
+          'itemName', 'priceSparks', 'note', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderId', 'senderName', 'recipientId', 'kind',
+          'itemId', 'itemName', 'itemCategory', 'bundleItems',
+          'membershipTier', 'priceSparks', 'note', 'status',
+          'createdAt', 'claimedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.senderId) &&
+        isValidId(data.recipientId) &&
+        data.senderId != data.recipientId &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+        data.kind in ['shop_item', 'membership'] &&
+        isOptionalString(data.get('itemId', null), 128) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120 &&
+        isOptionalString(data.get('itemCategory', null), 32) &&
+        isStringList(data.get('bundleItems', []), 20) &&
+        isOptionalString(data.get('membershipTier', null), 32) &&
+        data.priceSparks is number && data.priceSparks >= 0 && data.priceSparks <= 10000000 &&
+        data.note is string && data.note.size() <= 240 &&
+        data.status in ['pending', 'claimed'] &&
+        data.createdAt is timestamp &&
+        (data.get('claimedAt', null) == null || data.get('claimedAt', null) is timestamp);
+    }
+
     function canAccessServer(serverId) {
       let srv = get(/databases/$(database)/documents/servers/$(serverId)).data;
       return srv.isOfficial == true ||
@@ -712,7 +741,7 @@ service cloud.firestore {
     // --- Direct Message Threads ---
     match /dmThreads/{threadId} {
       allow get: if isSignedIn() && isValidId(threadId) &&
-        (request.auth.uid in existing().participantIds || isAdmin());
+        (resource == null || request.auth.uid in existing().participantIds || isAdmin());
       allow list: if isSignedIn() &&
         (request.auth.uid in resource.data.participantIds || isAdmin());
       allow create: if isVerifiedUser() &&
@@ -1041,6 +1070,42 @@ service cloud.firestore {
           isValidId(candidateId) &&
           (request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds || isAdmin());
       }
+    }
+
+    // --- Gifts (Shop Items & Flare Memberships) ---
+    match /gifts/{giftId} {
+      allow get: if isSignedIn() && isValidId(giftId) &&
+        (existing().senderId == request.auth.uid || existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(giftId) &&
+        isValidGift(incoming()) &&
+        incoming().id == giftId &&
+        incoming().senderId == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          (incoming().kind == 'shop_item' &&
+            incoming().status == 'pending' &&
+            incoming().priceSparks > 0 &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.sparks ==
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sparks - incoming().priceSparks)
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(giftId) &&
+        isValidGift(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().senderId == existing().senderId &&
+        incoming().recipientId == existing().recipientId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (existing().recipientId == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'claimed' &&
+            incoming().claimedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(giftId);
     }
   }
 }

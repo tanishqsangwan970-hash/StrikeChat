@@ -6,6 +6,7 @@ import {
   Copy,
   Crown,
   FileText,
+  Gift,
   Mail,
   Send,
   ShieldCheck,
@@ -341,12 +342,14 @@ export function PricingPage({
   onNavigate,
   onBack,
   isAuthenticated,
+  onGiftPlan,
 }: {
   onNavigate: (page: InfoPageKind) => void;
   onBack: () => void;
   isAuthenticated: boolean;
   isPlayer?: boolean;
   onSelectPlan?: () => void;
+  onGiftPlan?: (tier: 'flare_basic' | 'flare', name: string, priceInr: number) => void;
 }) {
   const comparison = [
     { feature: 'Servers, DMs, Friends, Emojis & GIFs', free: 'Included', basic: 'Included', flare: 'Included' },
@@ -432,13 +435,25 @@ export function PricingPage({
               </ul>
             </div>
 
-            <button
-              type="button"
-              disabled
-              className="mt-8 w-full py-3 rounded-lg bg-white/[0.08] border border-white/10 text-sm font-semibold text-zinc-300 cursor-not-allowed"
-            >
-              Coming Soon · ₹199 / month
-            </button>
+            <div className="mt-8 flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled
+                className="flex-1 py-3 rounded-lg bg-white/[0.08] border border-white/10 text-sm font-semibold text-zinc-300 cursor-not-allowed"
+              >
+                Coming Soon · ₹199 / month
+              </button>
+              {isAuthenticated && onGiftPlan && (
+                <button
+                  type="button"
+                  onClick={() => onGiftPlan('flare_basic', 'Flare Basic', 199)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-lg bg-white/[0.08] hover:bg-[#FF6A00]/25 border border-white/15 hover:border-[#FF6A00]/45 text-sm font-semibold text-white hover:text-[#FF9D52] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Gift className="w-4 h-4" />
+                  <span>Gift</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Plan 2: Flare (Main) */}
@@ -490,13 +505,25 @@ export function PricingPage({
               </ul>
             </div>
 
-            <button
-              type="button"
-              disabled
-              className="mt-8 w-full py-3 rounded-lg bg-[#FF6A00]/20 border border-[#FF6A00]/50 text-sm font-semibold text-[#FF8A33] cursor-not-allowed"
-            >
-              Coming Soon · ₹499 / month
-            </button>
+            <div className="mt-8 flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled
+                className="flex-1 py-3 rounded-lg bg-[#FF6A00]/20 border border-[#FF6A00]/50 text-sm font-semibold text-[#FF8A33] cursor-not-allowed"
+              >
+                Coming Soon · ₹499 / month
+              </button>
+              {isAuthenticated && onGiftPlan && (
+                <button
+                  type="button"
+                  onClick={() => onGiftPlan('flare', 'Flare', 499)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-lg bg-[#FF6A00] hover:bg-[#e55f00] text-sm font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Gift className="w-4 h-4" />
+                  <span>Gift</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

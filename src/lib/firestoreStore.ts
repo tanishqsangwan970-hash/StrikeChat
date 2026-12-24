@@ -27,6 +27,7 @@ import type {
   ContactInquiry,
   DmThread,
   FriendRequest,
+  GiftItem,
   GiveawayItem,
   GiveawayPrizeType,
   LeaderboardEntry,
@@ -290,6 +291,29 @@ function mapDmThread(data: Record<string, unknown>): DmThread {
     participantIds: Array.isArray(data.participantIds) ? (data.participantIds as string[]) : [],
     lastMessageAt: tsToIso(data.lastMessageAt),
     createdAt: tsToIso(data.createdAt),
+  };
+}
+
+function mapGift(data: Record<string, unknown>): GiftItem {
+  return {
+    id: String(data.id || ''),
+    senderId: String(data.senderId || ''),
+    senderName: String(data.senderName || 'Striker'),
+    recipientId: String(data.recipientId || ''),
+    kind: data.kind === 'membership' ? 'membership' : 'shop_item',
+    itemId: data.itemId ? String(data.itemId) : null,
+    itemName: String(data.itemName || 'Gift'),
+    itemCategory: (data.itemCategory as ShopCategory | null) ?? null,
+    bundleItems: Array.isArray(data.bundleItems) ? (data.bundleItems as string[]) : [],
+    membershipTier:
+      data.membershipTier === 'flare' || data.membershipTier === 'flare_basic'
+        ? data.membershipTier
+        : null,
+    priceSparks: Number(data.priceSparks ?? 0),
+    note: String(data.note || ''),
+    status: data.status === 'claimed' ? 'claimed' : 'pending',
+    createdAt: tsToIso(data.createdAt),
+    claimedAt: data.claimedAt ? tsToIso(data.claimedAt) : undefined,
   };
 }
 
@@ -920,10 +944,15 @@ export function subscribeMessages(
     );
   }
   const colPath = `dmThreads/${targetId}/messages`;
-  const q = query(collection(db, colPath), orderBy('createdAt', 'asc'), limit(150));
+  const q = query(collection(db, colPath), orderBy('createdAt', 'desc'), limit(150));
   return onSnapshot(
     q,
-    (snap) => onMessages(snap.docs.map((d) => mapMessage(d.data() as Record<string, unknown>))),
+    (snap) => {
+      const msgs = snap.docs
+        .map((d) => mapMessage(d.data() as Record<string, unknown>))
+        .reverse();
+      onMessages(msgs);
+    },
     (e) => handleFirestoreError(e, OperationType.LIST, colPath)
   );
 }
@@ -1430,15 +1459,22 @@ export async function toggleMessageReaction(
 
 // --- Direct Messages ---
 export async function openOrCreateDmThread(myId: string, otherUserId: string, existingThreads: DmThread[]): Promise<DmThread> {
+  if (!myId || !otherUserId || myId === otherUserId) {
+    throw new Error('Cannot start a direct message with yourself.');
+  }
   const existing = existingThreads.find(
-    (t) => t.participantIds.includes(myId) && t.participantIds.includes(otherUserId)
+    (t) => t.participantIds.length === 2 && t.participantIds.includes(myId) && t.participantIds.includes(otherUserId)
   );
   if (existing) return existing;
   const sorted = [myId, otherUserId].sort();
   const id = `dm_${sorted[0].slice(0, 12)}_${sorted[1].slice(0, 12)}`;
   const ref = doc(db, 'dmThreads', id);
-  const snap = await getDoc(ref);
-  if (snap.exists()) return mapDmThread(snap.data() as Record<string, unknown>);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) return mapDmThread(snap.data() as Record<string, unknown>);
+  } catch {
+    // Non-existent doc read may be rejected on older rules; proceed to create thread.
+  }
   try {
     await setDoc(ref, {
       id,
@@ -1964,6 +2000,258 @@ export async function buyShopItem(user: PublicUser, item: ShopItem): Promise<Pub
     updatedAt: serverTimestamp(),
   });
   return { ...user, sparks: nextSparks, inventory: nextInventory, boostTokens: nextTokens };
+}
+
+export function subscribeIncomingGifts(
+  uid: string,
+  onGifts: (gifts: GiftItem[]) => void
+): () => void {
+  const q = query(
+    collection(db, 'gifts'),
+    where('recipientId', '==', uid),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapGift(d.data() as Record<string, unknown>))
+        .filter((g) => g.status === 'pending')
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onGifts(list);
+    },
+    () => {
+      onGifts([]);
+    }
+  );
+}
+
+export async function sendShopItemGift(
+  sender: PublicUser,
+  recipient: PublicUser,
+  item: ShopItem,
+  note: string,
+  existingThreads: DmThread[]
+): Promise<{ sender: PublicUser; gift: GiftItem; instant: boolean }> {
+  if (!recipient.id || recipient.id === sender.id) {
+    throw new Error('Pick another member to gift this item to.');
+  }
+  if (!sender.isOwner && (item.comingSoon || item.priceInr !== undefined)) {
+    throw new Error('This INR item will be available for gifting soon.');
+  }
+  if (!sender.isOwner && item.priceSparks <= 0) {
+    throw new Error('This item cannot be gifted with Sparks right now.');
+  }
+  if (!sender.isOwner && sender.sparks < item.priceSparks) {
+    throw new Error('Not enough Sparks to send this gift.');
+  }
+
+  const giftId = makeId('gift');
+  const cleanedNote = cleanText(note, 240);
+  const bundleIds = Array.isArray(item.bundleItems) ? item.bundleItems : [];
+  const priceSparks = sender.isOwner ? 0 : item.priceSparks;
+  const instant = Boolean(sender.isOwner);
+  const nextSenderSparks = sender.isOwner ? sender.sparks : sender.sparks - item.priceSparks;
+
+  const batch = writeBatch(db);
+  if (instant) {
+    const recInv = new Set(recipient.inventory || []);
+    if (item.category === 'bundle' && bundleIds.length > 0) {
+      recInv.add(item.id);
+      for (const subId of bundleIds) recInv.add(subId);
+    } else if (item.category !== 'boost') {
+      recInv.add(item.id);
+    }
+    const nextRecTokens = item.category === 'boost' ? (recipient.boostTokens || 0) + 1 : (recipient.boostTokens || 0);
+    batch.update(doc(db, 'users', recipient.id), {
+      inventory: Array.from(recInv),
+      boostTokens: nextRecTokens,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.update(doc(db, 'users', sender.id), {
+      sparks: nextSenderSparks,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(db, 'gifts', giftId), {
+    id: giftId,
+    senderId: sender.id,
+    senderName: cleanText(sender.displayName, 64) || 'Striker',
+    recipientId: recipient.id,
+    kind: 'shop_item',
+    itemId: item.id,
+    itemName: cleanText(item.name, 120),
+    itemCategory: item.category,
+    bundleItems: bundleIds,
+    membershipTier: null,
+    priceSparks,
+    note: cleanedNote,
+    status: instant ? 'claimed' : 'pending',
+    createdAt: serverTimestamp(),
+    ...(instant ? { claimedAt: serverTimestamp() } : {}),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `gifts/${giftId}`);
+  }
+
+  // Send a DM notification so the recipient sees the gift right in their inbox
+  try {
+    const thread = await openOrCreateDmThread(sender.id, recipient.id, existingThreads);
+    const giftText = instant
+      ? `🎁 I gifted you **${item.name}** from the StrikeChat Shop — it's already unlocked in your inventory!${cleanedNote ? `\n"${cleanedNote}"` : ''}`
+      : `🎁 I sent you **${item.name}** as a gift from the StrikeChat Shop! Open the **Shop** to claim it.${cleanedNote ? `\n"${cleanedNote}"` : ''}`;
+    await sendMessage(sender, 'dm', null, thread.id, giftText);
+  } catch {
+    // Gift record is already committed even if DM notification fails
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    sender: { ...sender, sparks: nextSenderSparks },
+    gift: {
+      id: giftId,
+      senderId: sender.id,
+      senderName: sender.displayName,
+      recipientId: recipient.id,
+      kind: 'shop_item',
+      itemId: item.id,
+      itemName: item.name,
+      itemCategory: item.category,
+      bundleItems: bundleIds,
+      membershipTier: null,
+      priceSparks,
+      note: cleanedNote,
+      status: instant ? 'claimed' : 'pending',
+      createdAt: nowIso,
+      claimedAt: instant ? nowIso : undefined,
+    },
+    instant,
+  };
+}
+
+export async function sendMembershipGift(
+  sender: PublicUser,
+  recipient: PublicUser,
+  tier: 'flare_basic' | 'flare',
+  planName: string,
+  note: string,
+  existingThreads: DmThread[]
+): Promise<GiftItem> {
+  if (!sender.isOwner) {
+    throw new Error('Flare membership gifting launches soon with INR payments.');
+  }
+  if (!recipient.id || recipient.id === sender.id) {
+    throw new Error('Pick another member to gift this membership to.');
+  }
+  const giftId = makeId('gift');
+  const cleanedNote = cleanText(note, 240);
+  const boostBonus = tier === 'flare' ? 2 : 1;
+  const nowIso = new Date().toISOString();
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', recipient.id), {
+    isPlayer: true,
+    playerSince: recipient.playerSince || nowIso,
+    boostTokens: (recipient.boostTokens || 0) + boostBonus,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'gifts', giftId), {
+    id: giftId,
+    senderId: sender.id,
+    senderName: cleanText(sender.displayName, 64) || 'Owner',
+    recipientId: recipient.id,
+    kind: 'membership',
+    itemId: null,
+    itemName: cleanText(planName, 120),
+    itemCategory: null,
+    bundleItems: [],
+    membershipTier: tier,
+    priceSparks: 0,
+    note: cleanedNote,
+    status: 'claimed',
+    createdAt: serverTimestamp(),
+    claimedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `gifts/${giftId}`);
+  }
+
+  try {
+    const thread = await openOrCreateDmThread(sender.id, recipient.id, existingThreads);
+    const giftText = `⚡ I gifted you **${planName}** membership (+${boostBonus} Server Boost Token${boostBonus > 1 ? 's' : ''})! Enjoy your Flare perks.${cleanedNote ? `\n"${cleanedNote}"` : ''}`;
+    await sendMessage(sender, 'dm', null, thread.id, giftText);
+  } catch {
+    // Membership grant is already committed
+  }
+
+  return {
+    id: giftId,
+    senderId: sender.id,
+    senderName: sender.displayName,
+    recipientId: recipient.id,
+    kind: 'membership',
+    itemId: null,
+    itemName: planName,
+    itemCategory: null,
+    bundleItems: [],
+    membershipTier: tier,
+    priceSparks: 0,
+    note: cleanedNote,
+    status: 'claimed',
+    createdAt: nowIso,
+    claimedAt: nowIso,
+  };
+}
+
+export async function claimGift(recipient: PublicUser, gift: GiftItem): Promise<PublicUser> {
+  if (gift.status !== 'pending') throw new Error('This gift has already been claimed.');
+  if (gift.recipientId !== recipient.id) throw new Error('This gift belongs to another member.');
+
+  const invSet = new Set(recipient.inventory || []);
+  let nextTokens = recipient.boostTokens || 0;
+
+  if (gift.kind === 'shop_item') {
+    if (gift.itemCategory === 'bundle' && gift.bundleItems?.length) {
+      if (gift.itemId) invSet.add(gift.itemId);
+      for (const subId of gift.bundleItems) invSet.add(subId);
+    } else if (gift.itemCategory === 'boost') {
+      nextTokens += 1;
+    } else if (gift.itemId) {
+      invSet.add(gift.itemId);
+    }
+  }
+
+  const nextInventory = Array.from(invSet);
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'gifts', gift.id), {
+    status: 'claimed',
+    claimedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'users', recipient.id), {
+    inventory: nextInventory,
+    boostTokens: nextTokens,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `gifts/${gift.id}`);
+  }
+
+  return {
+    ...recipient,
+    inventory: nextInventory,
+    boostTokens: nextTokens,
+  };
 }
 
 export async function claimQuest(user: PublicUser, quest: QuestItem): Promise<{ user: PublicUser; reward: number }> {
