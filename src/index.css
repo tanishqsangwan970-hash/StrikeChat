@@ -336,6 +336,15 @@
   animation: strike-typing-dot 1.25s ease-in-out infinite;
 }
 
+@keyframes strike-splash-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+
+.anim-splash-slide {
+  animation: strike-splash-slide 1.45s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .anim-strike-beam,
   .anim-strike-bars,
@@ -365,7 +374,8 @@
   .anim-fx-mist,
   .anim-fx-aura,
   .anim-fx-crack,
-  .anim-typing-dot {
+  .anim-typing-dot,
+  .anim-splash-slide {
     animation: none !important;
   }
 }

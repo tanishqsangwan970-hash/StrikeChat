@@ -15,9 +15,66 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <style>
+      @keyframes scBootFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+      @keyframes scBootRing { 0% { opacity: 0.7; transform: scale(0.92); } 100% { opacity: 0; transform: scale(1.25); } }
+      @keyframes scBootSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+      .sc-boot { position: relative; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; background: #09090B; color: #F8F8FA; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden; }
+      .sc-boot-glow { position: absolute; width: 320px; height: 320px; border-radius: 50%; background: radial-gradient(circle, rgba(255,106,0,0.2) 0%, rgba(255,106,0,0) 70%); pointer-events: none; }
+      .sc-boot-logo-wrap { position: relative; width: 80px; height: 80px; display: flex; align-items: center; justify-content: center; margin-bottom: 22px; animation: scBootFloat 2.6s ease-in-out infinite; }
+      .sc-boot-ring { position: absolute; inset: -8px; border-radius: 28%; border: 2px solid rgba(255,106,0,0.35); animation: scBootRing 2.2s ease-out infinite; }
+      .sc-boot-logo { width: 72px; height: 72px; border-radius: 24%; object-fit: cover; box-shadow: 0 12px 40px rgba(255,106,0,0.28); }
+      .sc-boot-kicker { font-size: 11px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: #FF8A33; margin-bottom: 10px; }
+      .sc-boot-tip { max-width: 360px; min-height: 42px; font-size: 14px; line-height: 1.5; color: #E4E4E7; transition: opacity 0.25s ease; margin: 0; }
+      .sc-boot-bar { width: 220px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; margin: 22px 0 14px; }
+      .sc-boot-bar-fill { width: 42%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #FF6A00, #FFB067); animation: scBootSlide 1.45s ease-in-out infinite; }
+      .sc-boot-status { font-size: 12px; color: #A1A1AA; }
+    </style>
   </head>
   <body class="bg-[#09090B] text-[#F8F8FA] antialiased selection:bg-[#FF6A00]/30 selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div class="sc-boot">
+        <div class="sc-boot-glow"></div>
+        <div class="sc-boot-logo-wrap">
+          <div class="sc-boot-ring"></div>
+          <img class="sc-boot-logo" src="/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png" alt="StrikeChat" />
+        </div>
+        <div class="sc-boot-kicker">Did you know</div>
+        <p class="sc-boot-tip" id="sc-boot-tip">Right-click any channel to manage permissions, privacy, and send locks.</p>
+        <div class="sc-boot-bar"><div class="sc-boot-bar-fill"></div></div>
+        <div class="sc-boot-status">Opening StrikeChat…</div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var tips = [
+          'Right-click any channel to manage permissions, privacy, and send locks.',
+          'Gift Sparks cosmetics or Flare memberships straight to your squad.',
+          'Open User Settings -> Badges to track tiers and pin your favorites.',
+          'Connect a controller and StrikeChat shows your live game activity.',
+          'Use Slash Commands inside channels for bots, polls, and fun drops.'
+        ];
+        var i = 0;
+        var timer = setInterval(function () {
+          var el = document.getElementById('sc-boot-tip');
+          if (!el) { clearInterval(timer); return; }
+          i = (i + 1) % tips.length;
+          el.style.opacity = '0';
+          setTimeout(function () {
+            var cur = document.getElementById('sc-boot-tip');
+            if (cur) { cur.textContent = tips[i]; cur.style.opacity = '1'; }
+          }, 220);
+        }, 3500);
+
+        if ('serviceWorker' in navigator) {
+          window.addEventListener('load', function () {
+            try {
+              navigator.serviceWorker.register('/sw.js').catch(function () {});
+            } catch (e) {}
+          });
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -213,6 +213,7 @@ import {
 import { ReportModal, type ReportTarget } from './components/ReportModal';
 import { GiftModal, type GiftTarget } from './components/GiftModal';
 import { BadgesModal } from './components/BadgesModal';
+import { StrikeLoadingScreen } from './components/StrikeLoadingScreen';
 import { useAutoGameDetection } from './lib/autoGameDetect';
 
 const VOICE_ICE_SERVERS: RTCConfiguration = {
@@ -224,6 +225,8 @@ const VOICE_ICE_SERVERS: RTCConfiguration = {
 
 export default function App() {
   const [booting, setBooting] = useState(true);
+  const [bootStatus, setBootStatus] = useState('Opening StrikeChat...');
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [user, setUser] = useState<PublicUser | null>(null);
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [servers, setServers] = useState<ServerItem[]>([]);
@@ -386,7 +389,7 @@ export default function App() {
     }
   }, []);
 
-  // Restore persistent Firebase Auth session on mount (stays signed in across refreshes & days)
+  // Restore persistent Firebase Auth session on mount (retries transient wake-up failures)
   useEffect(() => {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
@@ -396,20 +399,35 @@ export default function App() {
         setBooting(false);
         return;
       }
-      try {
-        const payload = await fetchBootstrapData(fbUser);
-        if (active) applyBootstrap(payload);
-      } catch (err) {
-        console.error('Failed to load StrikeChat profile:', err);
-      } finally {
-        if (active) setBooting(false);
+      setBootStatus('Syncing your servers & direct messages...');
+      const delays = [0, 1500, 3000];
+      let lastErr: unknown = null;
+      for (let i = 0; i < delays.length; i++) {
+        if (!active) return;
+        if (delays[i] > 0) {
+          setBootStatus('Reconnecting to StrikeChat...');
+          await new Promise((resolve) => window.setTimeout(resolve, delays[i]));
+          if (!active) return;
+        }
+        try {
+          const payload = await fetchBootstrapData(fbUser);
+          if (active) {
+            applyBootstrap(payload);
+            setBooting(false);
+          }
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
       }
+      console.error('Failed to load StrikeChat profile:', lastErr);
+      if (active) setBooting(false);
     });
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [applyBootstrap]);
+  }, [applyBootstrap, bootAttempt]);
 
   // Real-time Firestore sync across tabs, refreshes, and devices
   useEffect(() => {
@@ -1543,10 +1561,14 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-[#09090B] flex flex-col items-center justify-center gap-4">
-        <StrikeMark size={44} />
-        <div className="font-display font-bold text-lg text-white">Loading StrikeChat...</div>
-      </div>
+      <StrikeLoadingScreen
+        statusText={bootStatus}
+        onRetry={() => {
+          setBootStatus('Retrying connection...');
+          setBootAttempt((n) => n + 1);
+        }}
+        onSkipToSignIn={() => setBooting(false)}
+      />
     );
   }
 

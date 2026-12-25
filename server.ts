@@ -1387,6 +1387,13 @@ function buildBootstrapForUser(user: StoredUser) {
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Ultra-fast health probe used by wake-up recovery splash & uptime monitors
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ ok: true, uptime: Math.round(process.uptime()) });
+  });
+
   app.use(express.json({ limit: '4mb' }));
 
   // CSRF / Origin safeguard on cookie-authenticated mutations
@@ -4182,8 +4189,20 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(`${path.sep}sw.js`) || filePath.endsWith(`${path.sep}splash.html`)) {
+            res.setHeader('Cache-Control', 'no-cache, max-age=0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -4273,6 +4292,20 @@ async function startServer(): Promise<void> {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Strike server listening on http://localhost:${PORT}`);
   });
+
+  const gracefulShutdown = () => {
+    wss.clients.forEach((client) => {
+      try {
+        client.close(1001, 'Server restarting');
+      } catch {
+        // ignore close error
+      }
+    });
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
 }
 
 startServer().catch((err) => {

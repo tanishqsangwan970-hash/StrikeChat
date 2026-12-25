@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Starting StrikeChat...</title>
+    <meta name="theme-color" content="#09090B" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png" />
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 100%;
+        height: 100%;
+        background: #09090B;
+        color: #F8F8FA;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Plus Jakarta Sans", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        overflow: hidden;
+      }
+      .wrap {
+        position: relative;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        text-align: center;
+      }
+      .glow {
+        position: absolute;
+        width: 320px;
+        height: 320px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(255, 106, 0, 0.22) 0%, rgba(255, 106, 0, 0) 70%);
+        pointer-events: none;
+        animation: pulseGlow 2.8s ease-in-out infinite;
+      }
+      .logo-box {
+        position: relative;
+        width: 84px;
+        height: 84px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 22px;
+        animation: floatLogo 2.6s ease-in-out infinite;
+      }
+      .logo-ring {
+        position: absolute;
+        inset: -8px;
+        border-radius: 28%;
+        border: 2px solid rgba(255, 106, 0, 0.35);
+        animation: ringPulse 2.2s ease-out infinite;
+      }
+      .logo {
+        width: 76px;
+        height: 76px;
+        border-radius: 24%;
+        object-fit: cover;
+        box-shadow: 0 12px 40px rgba(255, 106, 0, 0.28);
+      }
+      .title {
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #FF8A33;
+        margin-bottom: 10px;
+      }
+      .tip {
+        max-width: 380px;
+        min-height: 44px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: #E4E4E7;
+        transition: opacity 0.35s ease;
+      }
+      .bar {
+        width: 220px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+        margin: 22px 0 14px;
+      }
+      .bar-fill {
+        width: 42%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #FF6A00, #FFB067);
+        animation: slideBar 1.45s ease-in-out infinite;
+      }
+      .status {
+        font-size: 12px;
+        color: #A1A1AA;
+      }
+      .meta {
+        margin-top: 6px;
+        font-size: 11px;
+        color: #71717A;
+        font-variant-numeric: tabular-nums;
+      }
+      .retry-btn {
+        margin-top: 18px;
+        padding: 9px 18px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.06);
+        color: #FFFFFF;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .retry-btn:hover {
+        background: #FF6A00;
+        border-color: #FF6A00;
+      }
+      @keyframes floatLogo {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-7px); }
+      }
+      @keyframes pulseGlow {
+        0%, 100% { opacity: 0.75; transform: scale(0.95); }
+        50% { opacity: 1; transform: scale(1.08); }
+      }
+      @keyframes ringPulse {
+        0% { opacity: 0.7; transform: scale(0.92); }
+        100% { opacity: 0; transform: scale(1.22); }
+      }
+      @keyframes slideBar {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(260%); }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <div class="glow"></div>
+      <div class="logo-box">
+        <div class="logo-ring"></div>
+        <img
+          class="logo"
+          src="/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png"
+          alt="StrikeChat"
+        />
+      </div>
+      <div class="title">Did you know</div>
+      <p class="tip" id="tip">
+        Right-click any channel to manage permissions, privacy, and send locks.
+      </p>
+      <div class="bar"><div class="bar-fill"></div></div>
+      <div class="status" id="status">Waking up StrikeChat servers…</div>
+      <div class="meta" id="meta">Reconnecting automatically — no need to refresh</div>
+      <button class="retry-btn" id="retryBtn" type="button">Try now</button>
+    </main>
+
+    <script>
+      (function () {
+        var tips = [
+          'Right-click any channel to manage permissions, privacy, and send locks.',
+          'You can gift Sparks items and Flare memberships straight to friends.',
+          'Check User Settings -> Badges to track your tiers and pin favorites.',
+          'Connect a controller and StrikeChat can show your live gaming activity.',
+          'Use Slash Commands in any server channel for bots, polls, and fun drops.',
+          'Claim daily quests to stack Sparks for animated frames and nameplates.',
+          'Hop into a Voice Lounge and click Camera to snap and share screenshots.',
+          'Servers sleep when idle — we are waking yours right now!'
+        ];
+        var tipIdx = 0;
+        var tipEl = document.getElementById('tip');
+        var statusEl = document.getElementById('status');
+        var metaEl = document.getElementById('meta');
+        var retryBtn = document.getElementById('retryBtn');
+        var startedAt = Date.now();
+        var checking = false;
+
+        setInterval(function () {
+          tipIdx = (tipIdx + 1) % tips.length;
+          if (!tipEl) return;
+          tipEl.style.opacity = '0';
+          setTimeout(function () {
+            tipEl.textContent = tips[tipIdx];
+            tipEl.style.opacity = '1';
+          }, 260);
+        }, 3600);
+
+        setInterval(function () {
+          var secs = Math.floor((Date.now() - startedAt) / 1000);
+          if (!statusEl || !metaEl) return;
+          if (secs >= 40) {
+            statusEl.textContent = 'Still warming up — almost ready!';
+          } else if (secs >= 15) {
+            statusEl.textContent = 'Server is booting up, hang tight…';
+          }
+          metaEl.textContent = 'Waiting ' + secs + 's · Opening automatically once online';
+        }, 1000);
+
+        function getReturnUrl() {
+          try {
+            var p = new URLSearchParams(window.location.search).get('next');
+            if (p && p.startsWith('/') && !p.startsWith('//')) return p;
+          } catch (e) {}
+          return '/';
+        }
+
+        function probe() {
+          if (checking) return;
+          checking = true;
+          fetch('/api/health?t=' + Date.now(), { cache: 'no-store' })
+            .then(function (res) {
+              if (res && res.ok) {
+                if (statusEl) statusEl.textContent = 'Connected! Opening StrikeChat…';
+                if (metaEl) metaEl.textContent = 'Launching your workspace';
+                window.location.replace(getReturnUrl());
+                return;
+              }
+              checking = false;
+            })
+            .catch(function () {
+              checking = false;
+            });
+        }
+
+        if (retryBtn) {
+          retryBtn.addEventListener('click', function () {
+            if (statusEl) statusEl.textContent = 'Checking server status…';
+            probe();
+          });
+        }
+
+        probe();
+        setInterval(probe, 2500);
+      })();
+    </script>
+  </body>
+</html>
